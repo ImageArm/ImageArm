@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-oxipng.sh — Compile oxipng en arm64 (Rust pur)
-# Version cible : 10.1.0 (tag v10.1.0)
+# Version cible : 10.2.1 (tag v10.2.1)
 # Feature zopfli activée pour meilleure compression
 
 set -euo pipefail

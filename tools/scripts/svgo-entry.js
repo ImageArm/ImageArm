@@ -15,7 +15,7 @@
  *   bun run build          # produit dist/svgo-node.cjs via rollup
  *   MACOSX_DEPLOYMENT_TARGET=14.0 bun build --compile ../../scripts/svgo-entry.js --outfile ../../bin/svgo
  *
- * Validé : svgo 4.0.1, Bun 1.3.11, macOS arm64
+ * Validé : svgo 4.1.0, Bun 1.4.5, macOS arm64
  */
 
 import { readFileSync, writeFileSync } from "node:fs";

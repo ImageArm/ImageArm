@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build-gifsicle.sh — Compile gifsicle en arm64 (C + autotools)
-# Version cible : 1.96 (tag v1.96)
+# Version cible : 1.100 (tag v1.100)
 #
 # gifview et gifdiff sont désactivés : gifview dépend de X11 (absent des
 # machines de build) et seul gifsicle est embarqué dans le .app.
@@ -26,11 +26,14 @@ fi
 
 cd "$SUBMODULE"
 
-# 3. Générer ./configure si absent (bootstrap.sh appelle autoreconf -i)
-if [ ! -x "./configure" ]; then
-    echo "  🔧 bootstrap (autoreconf)..."
-    ./bootstrap.sh 2>&1 | tail -5
+# 3. Toujours régénérer ./configure (bootstrap.sh appelle autoreconf -i).
+#    Un ./configure hérité d'une version précédente du submodule garderait
+#    l'ancien numéro de version et les anciens objets : on repart de zéro.
+if [ -f "Makefile" ]; then
+    make distclean >/dev/null 2>&1 || true
 fi
+echo "  🔧 bootstrap (autoreconf)..."
+./bootstrap.sh 2>&1 | tail -5
 
 # 4. Configurer pour arm64 / macOS 14
 echo "  🔧 configure..."

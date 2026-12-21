@@ -2,7 +2,7 @@
 # build-svgo.sh — Compile svgo via Bun en binaire arm64 Mach-O
 #
 # Méthode validée par le spike 1.1 (2026-03-18) :
-#   Étape 1 : bun run build (rollup → dist/svgo-node.cjs)
+#   Étape 1 : rollup -c (→ dist/svgo-node.cjs)
 #   Étape 2 : bun build --compile tools/scripts/svgo-entry.js
 #
 # ⚠️  La commande directe `bun build --compile bin/svgo.js` ÉCHOUE
@@ -39,19 +39,17 @@ if [ ! -f "$ENTRY" ]; then
 fi
 
 # 4. Étape 1 : Installer les dépendances et builder le bundle CJS via rollup
-echo "  📦 Étape 1 : bun install + bun run build (rollup → svgo-node.cjs)..."
+echo "  📦 Étape 1 : bun install + rollup (→ dist/svgo-node.cjs)..."
 cd "$SUBMODULE"
 bun install --frozen-lockfile 2>/dev/null || bun install
-# Le script build génère svgo-node.cjs (rollup) et svgo.browser.js (yarn).
-# Seul svgo-node.cjs est nécessaire — l'étape yarn peut échouer si absent.
-# Désactiver errexit car le script svgo utilise yarn (non installé) pour le bundle browser.
-set +e
-bun run build 2>&1
-BUILD_EXIT=$?
-set -e
-if [ $BUILD_EXIT -ne 0 ]; then
-    echo "  ⚠️  bun run build exit code $BUILD_EXIT (étape yarn manquante? vérification svgo-node.cjs...)"
-fi
+# Supprimer tout bundle hérité d'un build précédent : sinon un échec de rollup
+# passerait inaperçu et l'ANCIENNE version de svgo serait embarquée.
+rm -rf "$SUBMODULE/dist"
+# On n'appelle pas `bun run build` : depuis svgo 4.1 ce script enchaîne des
+# commandes pnpm (non installé ici) et génère aussi les types, inutiles pour
+# le binaire. Seuls sync-version + rollup sont nécessaires.
+bun scripts/sync-version.js
+bun x rollup -c 2>&1 | tail -8
 
 # Vérifier que le fichier critique est présent
 if [ ! -f "$SUBMODULE/dist/svgo-node.cjs" ]; then

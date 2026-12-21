@@ -200,7 +200,11 @@ fi
 # ── 4. Commit + push ───────────────────────────────────────────────────────────
 
 echo "📦 Commit + push..."
-git add Info.plist ImageArm.xcodeproj/project.pbxproj
+# Tout le .xcodeproj, pas seulement project.pbxproj : `xcodegen generate` peut
+# aussi régénérer le .xcscheme partagé. Laissé hors index, il faisait échouer
+# le `git pull --rebase` plus bas (« You have unstaged changes ») — après le
+# commit, mais avant le push et la publication.
+git add Info.plist ImageArm.xcodeproj
 git add "$WIKI_RELEASES" 2>/dev/null || true
 
 # Ajouter les fichiers sources modifiés s'il y en a

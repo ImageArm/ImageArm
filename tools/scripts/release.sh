@@ -11,10 +11,18 @@
 #   0. Pré-vol : outils CLI présents et signés Developer ID
 #   1. Bump version dans Info.plist
 #   2. Build DMG (depuis un build propre) + vérification des signatures
+#   2c. Signature du DMG, notarisation Apple, agrafage du ticket
 #   3. Wiki (releases.md) — avant le commit, pour être inclus dedans
 #   4. Commit + push (HTTPS via le token du compte ImageArm)
 #   5. GitHub Release
 #   6. Tap Homebrew
+#
+# Notarisation : identifiants lus dans le trousseau, profil « AC_PASSWORD »
+# (surchargeable via KEYCHAIN_PROFILE). À créer une fois :
+#   xcrun notarytool store-credentials AC_PASSWORD \
+#       --apple-id <identifiant Apple> --team-id <Team ID> --password <mot de passe d'app>
+# SKIP_NOTARIZE=1 publie sans notariser (dépannage uniquement : Gatekeeper
+# bloquera le DMG téléchargé).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,6 +31,8 @@ WIKI_RELEASES="$ROOT/.omc/wiki/releases.md"
 SSH_REMOTE="git@github.com-imagearm:ImageArm/ImageArm.git"
 APP_NAME="ImageArm"
 GH_ACCOUNT="ImageArm"
+KEYCHAIN_PROFILE="${KEYCHAIN_PROFILE:-AC_PASSWORD}"
+SKIP_NOTARIZE="${SKIP_NOTARIZE:-0}"
 
 # L'étape 3 bascule le remote en HTTPS + token. Sans ce trap, une sortie en
 # erreur (push refusé, réseau) laissait le token en clair dans .git/config.
@@ -58,6 +68,33 @@ DATE=$(date +%Y-%m-%d)
 echo ""
 echo "=== Release ImageArm v$VERSION (build $BUILD) ==="
 echo ""
+
+# ── 0. Pré-vol notarisation ───────────────────────────────────────────────────
+
+# Avant le bump et le build : des identifiants expirés (mot de passe d'app
+# révoqué → HTTP 401) ne doivent pas se découvrir après dix minutes de build,
+# ni laisser Info.plist incrémenté pour rien.
+if [ "$SKIP_NOTARIZE" = "1" ]; then
+    echo "⚠️  SKIP_NOTARIZE=1 — le DMG sera publié SANS notarisation."
+else
+    echo "🔍 Vérification des identifiants de notarisation (profil $KEYCHAIN_PROFILE)..."
+    if ! NOTARY_CHECK="$(xcrun notarytool history --keychain-profile "$KEYCHAIN_PROFILE" 2>&1)"; then
+        echo "  ❌ Profil de notarisation « $KEYCHAIN_PROFILE » inutilisable :"
+        echo "$NOTARY_CHECK" | head -3 | sed 's/^/     /'
+        echo "     Recréer le profil : xcrun notarytool store-credentials $KEYCHAIN_PROFILE \\"
+        echo "         --apple-id <identifiant Apple> --team-id <Team ID> --password <mot de passe d'app>"
+        echo "     (mot de passe d'app : account.apple.com → Connexion et sécurité)"
+        exit 1
+    fi
+    echo "  ✅ Identifiants de notarisation valides"
+
+    DEVELOPER_ID="${DEVELOPER_ID:-$(security find-identity -v -p codesigning 2>/dev/null \
+        | grep "Developer ID Application" | head -1 | grep -oE '"[^"]+"' | tr -d '"')}"
+    if [ -z "$DEVELOPER_ID" ]; then
+        echo "  ❌ Aucune identité « Developer ID Application » dans le trousseau (signature du DMG)."
+        exit 1
+    fi
+fi
 
 # ── 1. Bump version ────────────────────────────────────────────────────────────
 
@@ -160,6 +197,54 @@ hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
 trap restore_remote EXIT
 [ "$VERIFY_FAILED" -eq 0 ] || { echo "❌ DMG invalide — publication annulée"; exit 1; }
 echo "  ✅ Bundle et 7 outils signés Developer ID"
+
+# ── 2c. Signature du DMG + notarisation ───────────────────────────────────────
+
+# Sans ticket agrafé, Gatekeeper refuse le DMG téléchargé (attribut de
+# quarantaine) : « ImageArm ne peut pas être ouvert ». Tout se fait AVANT le
+# commit et la publication — le sha256 du cask doit être celui du DMG agrafé,
+# et un refus d'Apple ne doit laisser ni commit, ni tag, ni release.
+if [ "$SKIP_NOTARIZE" != "1" ]; then
+    DMG="$ROOT/build/ImageArm.dmg"
+
+    echo "🔏 Signature du DMG..."
+    codesign --force --sign "$DEVELOPER_ID" --timestamp "$DMG"
+
+    echo "📤 Notarisation (envoi à Apple, attente du verdict)..."
+    # notarytool sort en 0 même quand Apple répond « Invalid » : seul le champ
+    # status fait foi. D'où la sortie JSON plutôt qu'un `| tail` sur le texte.
+    NOTARY_JSON="$(xcrun notarytool submit "$DMG" --keychain-profile "$KEYCHAIN_PROFILE" \
+        --wait --output-format json 2>/dev/null)" || true
+    NOTARY_STATUS="$(printf '%s' "$NOTARY_JSON" | plutil -extract status raw -o - - 2>/dev/null || true)"
+    NOTARY_ID="$(printf '%s' "$NOTARY_JSON" | plutil -extract id raw -o - - 2>/dev/null || true)"
+
+    if [ "$NOTARY_STATUS" != "Accepted" ]; then
+        echo "  ❌ Notarisation refusée (statut : ${NOTARY_STATUS:-inconnu})"
+        if [ -n "$NOTARY_ID" ]; then
+            echo "  ── Journal Apple ($NOTARY_ID) ──"
+            xcrun notarytool log "$NOTARY_ID" --keychain-profile "$KEYCHAIN_PROFILE" 2>&1 | head -60 || true
+        else
+            printf '%s\n' "$NOTARY_JSON" | head -20
+        fi
+        echo "❌ Publication annulée — rien n'a été commité ni poussé."
+        echo "   Info.plist reste incrémenté : git checkout Info.plist avant de relancer."
+        exit 1
+    fi
+    echo "  ✅ Accepté par Apple ($NOTARY_ID)"
+
+    echo "📎 Agrafage du ticket..."
+    xcrun stapler staple "$DMG"
+    xcrun stapler validate "$DMG"
+
+    # Contrôle final du point de vue de Gatekeeper, tel que le verra un Mac
+    # qui vient de télécharger le DMG.
+    if ! spctl --assess --type open --context context:primary-signature "$DMG" 2>/dev/null; then
+        echo "  ❌ Gatekeeper rejette encore le DMG :"
+        spctl --assess --type open --context context:primary-signature -v "$DMG" 2>&1 | sed 's/^/     /' || true
+        exit 1
+    fi
+    echo "  ✅ DMG signé, notarié, agrafé et accepté par Gatekeeper"
+fi
 
 # ── 3. Wiki ────────────────────────────────────────────────────────────────────
 

@@ -61,6 +61,37 @@ codesign -dv /tmp/v/ImageArm.app/Contents/MacOS/gifsicle 2>&1 | grep "Developer 
 hdiutil detach /tmp/v
 ```
 
+### 2 bis. Signer le DMG, notariser, agrafer
+
+Sans ticket agrafé, Gatekeeper refuse le DMG téléchargé (quarantaine). Jusqu'à la 1.6.3
+incluse, les DMG publiés n'étaient **ni signés ni notarisés** — `release.sh` ne le faisait pas.
+
+```bash
+codesign --force --sign "Developer ID Application: …" --timestamp build/ImageArm.dmg
+xcrun notarytool submit build/ImageArm.dmg --keychain-profile AC_PASSWORD --wait
+xcrun stapler staple build/ImageArm.dmg
+spctl --assess --type open --context context:primary-signature -v build/ImageArm.dmg   # accepted
+```
+
+Identifiants : profil de trousseau `AC_PASSWORD`, à créer (ou recréer s'il répond
+`HTTP 401 Invalid credentials` — mot de passe d'app révoqué ou expiré) :
+
+```bash
+xcrun notarytool store-credentials AC_PASSWORD \
+    --apple-id <identifiant Apple> --team-id <Team ID> --password <mot de passe d'app>
+```
+
+`release.sh` automatise l'étape et vérifie les identifiants **avant** le bump et le build.
+Deux pièges :
+
+1. **`notarytool submit --wait` sort en 0 même quand Apple répond `Invalid`.** Le script lit
+   le champ `status` de la sortie JSON ; un `| tail` sur la sortie texte (cible
+   `make notarize`) masque le refus.
+2. **Notariser avant de publier, jamais après.** Agrafer modifie le DMG, donc son sha256 :
+   le cask Homebrew doit être calculé sur le fichier agrafé.
+
+`SKIP_NOTARIZE=1 bash tools/scripts/release.sh …` publie sans notariser (dépannage uniquement).
+
 ### 3. Commit + push
 
 ⚠️ **Deux comptes `gh` coexistent sur la machine de build** :

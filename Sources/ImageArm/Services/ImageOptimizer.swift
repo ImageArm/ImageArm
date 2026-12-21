@@ -26,6 +26,19 @@ actor ImageOptimizer {
         case .icns:  await optimizeICNS(file: file, level: level, overrides: overrides)
         case .unknown:
             await MainActor.run { file.status = .failed(String(localized: "Format non supporté")) }
+            return
+        }
+
+        // Un outil interrompu par l'annulation sort en erreur : certains
+        // pipelines marquaient alors le fichier « échec ». Ce n'en est pas un —
+        // il repasse en attente, pour être repris au prochain « Optimiser ».
+        if Task.isCancelled {
+            await MainActor.run {
+                switch file.status {
+                case .failed, .processing: file.status = .pending
+                default: break
+                }
+            }
         }
     }
 

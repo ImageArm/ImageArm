@@ -102,13 +102,17 @@ final class ImageStore: ObservableObject {
     static let supportedExtensions = Set(["png", "jpg", "jpeg", "heic", "heif", "gif", "tiff", "tif", "avif", "svg", "webp", "icns"])
 
     func addFiles(urls: [URL]) {
-        let existingURLs = Set(files.map(\.url))
+        // Clé de dédoublonnage : chemin réel, liens symboliques résolus. Le Set
+        // couvre aussi le lot en cours — déposer un dossier ET un fichier qu'il
+        // contient (ou un lien et sa cible) créait deux entrées pour le même
+        // fichier, optimisées en parallèle sur les mêmes fichiers temporaires.
+        var seen = Set(files.map { Self.dedupKey(for: $0.url) })
         var newFiles: [ImageFile] = []
         for url in urls {
             if url.hasDirectoryPath {
-                collectFilesFromDirectory(url, excluding: existingURLs, into: &newFiles)
+                collectFilesFromDirectory(url, seen: &seen, into: &newFiles)
             } else if Self.supportedExtensions.contains(url.pathExtension.lowercased()),
-                      !existingURLs.contains(url) {
+                      seen.insert(Self.dedupKey(for: url)).inserted {
                 newFiles.append(ImageFile(url: url))
             }
         }
@@ -117,48 +121,111 @@ final class ImageStore: ObservableObject {
         }
     }
 
-    private func collectFilesFromDirectory(_ url: URL, excluding existingURLs: Set<URL>, into newFiles: inout [ImageFile]) {
+    private static func dedupKey(for url: URL) -> String {
+        url.resolvingSymlinksInPath().path
+    }
+
+    private func collectFilesFromDirectory(_ url: URL, seen: inout Set<String>, into newFiles: inout [ImageFile]) {
+        // Ne jamais descendre dans un paquet (.app, photothèque, .xcodeproj…) :
+        // réécrire les .png/.icns d'une application invalide sa signature.
+        // `.skipsPackageDescendants` ne couvre que les paquets rencontrés en
+        // chemin, pas la racine : un paquet déposé lui-même est donc écarté ici.
+        let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
+        guard !isPackage else {
+            optiLog("\(url.lastPathComponent) : paquet ignoré (son contenu n'est pas parcouru)", level: .info)
+            return
+        }
+
         guard let enumerator = FileManager.default.enumerator(
             at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
+            includingPropertiesForKeys: [.isRegularFileKey, .isPackageKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else { return }
 
         for case let fileURL as URL in enumerator {
             if Self.supportedExtensions.contains(fileURL.pathExtension.lowercased()),
-               !existingURLs.contains(fileURL) {
+               seen.insert(Self.dedupKey(for: fileURL)).inserted {
                 newFiles.append(ImageFile(url: fileURL))
             }
         }
     }
 
+    // MARK: - Lots d'optimisation
+
+    /// Fichiers confiés à un lot vivant (en file ou en traitement) → lot propriétaire.
+    /// Un fichier `.pending` peut déjà attendre dans la file d'un lot : sans ce
+    /// registre, un dépôt pendant un traitement ou un « Réoptimiser » le relançait
+    /// une seconde fois, en parallèle, sur les mêmes fichiers temporaires.
+    private var claims: [ImageFile.ID: UUID] = [:]
+
+    /// Lots annulés par `stopAll()` dont les tâches n'ont pas fini de se dérouler.
+    /// Un nouveau lot les attend avant de démarrer : sinon Stop puis Optimiser
+    /// faisait tourner l'ancienne et la nouvelle tâche sur le même fichier.
+    private var drainingTasks: [UUID: Task<Void, Never>] = [:]
+
+    private var mainBatchID: UUID?
+
+    private func claim(_ candidates: [ImageFile], for batchID: UUID) -> [ImageFile] {
+        let batch = candidates.filter { claims[$0.id] == nil }
+        for file in batch { claims[file.id] = batchID }
+        return batch
+    }
+
+    /// Ne libère que si le lot est toujours propriétaire : après un Stop, le
+    /// fichier peut avoir été repris par un nouveau lot.
+    private func release(_ file: ImageFile, from batchID: UUID) {
+        if claims[file.id] == batchID { claims[file.id] = nil }
+    }
+
+    private func currentOverrides() -> QualityOverrides {
+        QualityOverrides(
+            useCustom: useCustomQuality,
+            jpegLossy: jpegLossyOverride,
+            jpegQuality: Int(jpegQualityCustom),
+            pngLossy: pngLossyOverride,
+            pngQuality: Int(pngQualityCustom),
+            preserveTimestamps: preserveTimestamps,
+            preserveMetadata: preserveMetadata
+        )
+    }
+
+    private func runBatch(
+        _ batch: [ImageFile],
+        id batchID: UUID,
+        after previous: [Task<Void, Never>],
+        level: OptimizationLevel,
+        maxConcurrent: Int,
+        overrides: QualityOverrides
+    ) async {
+        for task in previous { await task.value }
+        await withBoundedConcurrency(over: batch, maxConcurrent: maxConcurrent) { file in
+            await self.optimizer.optimize(file: file, level: level, overrides: overrides)
+            await self.release(file, from: batchID)
+        }
+        // Fichiers jamais démarrés (lot annulé avant leur tour).
+        for file in batch { release(file, from: batchID) }
+        drainingTasks[batchID] = nil
+    }
+
     func optimizeAll() {
-        let pending = files.filter { $0.status == .pending }
-        guard !pending.isEmpty else { return }
+        let batchID = UUID()
+        let batch = claim(files.filter { $0.status == .pending }, for: batchID)
+        guard !batch.isEmpty else { return }
+
+        let previous = Array(drainingTasks.values)
+        let level = self.level
+        let maxConc = self.maxConcurrent
+        let overrides = currentOverrides()
 
         // If already processing, queue new files with bounded concurrency
         // to avoid overwriting optimizationTask (orphan + premature isProcessing=false)
         if isProcessing {
-            let level = self.level
-            let maxConc = self.maxConcurrent
-            let overrides = QualityOverrides(
-                useCustom: self.useCustomQuality,
-                jpegLossy: self.jpegLossyOverride,
-                jpegQuality: Int(self.jpegQualityCustom),
-                pngLossy: self.pngLossyOverride,
-                pngQuality: Int(self.pngQualityCustom),
-                preserveTimestamps: self.preserveTimestamps,
-                preserveMetadata: self.preserveMetadata
-            )
-            let taskID = UUID()
             let task = Task {
                 defer {
-                    self.auxiliaryTasks.removeValue(forKey: taskID)
+                    self.auxiliaryTasks.removeValue(forKey: batchID)
                     if self.auxiliaryTasks.isEmpty && !self.mainTaskRunning { self.isProcessing = false }
                 }
-                await withBoundedConcurrency(over: pending, maxConcurrent: maxConc) { file in
-                    await self.optimizer.optimize(file: file, level: level, overrides: overrides)
-                }
+                await runBatch(batch, id: batchID, after: previous, level: level, maxConcurrent: maxConc, overrides: overrides)
                 // Même logique de don que optimizationTask (F3).
                 // Thread-safe : Task créé depuis @MainActor hérite du contexte (F9).
                 guard !Task.isCancelled else { return }
@@ -171,28 +238,16 @@ final class ImageStore: ObservableObject {
                     showDonationPrompt = true
                 }
             }
-            auxiliaryTasks[taskID] = task
+            auxiliaryTasks[batchID] = task
             return
         }
 
         isProcessing = true
         mainTaskRunning = true
-        let level = self.level
-        let maxConc = self.maxConcurrent
-        let overrides = QualityOverrides(
-            useCustom: self.useCustomQuality,
-            jpegLossy: self.jpegLossyOverride,
-            jpegQuality: Int(self.jpegQualityCustom),
-            pngLossy: self.pngLossyOverride,
-            pngQuality: Int(self.pngQualityCustom),
-            preserveTimestamps: self.preserveTimestamps,
-            preserveMetadata: self.preserveMetadata
-        )
+        mainBatchID = batchID
 
         optimizationTask = Task {
-            await withBoundedConcurrency(over: pending, maxConcurrent: maxConc) { file in
-                await self.optimizer.optimize(file: file, level: level, overrides: overrides)
-            }
+            await runBatch(batch, id: batchID, after: previous, level: level, maxConcurrent: maxConc, overrides: overrides)
             // Thread-safe : Task créé depuis @MainActor hérite du contexte (F9).
             guard !Task.isCancelled else { return }
             donationBatchCount += 1
@@ -212,9 +267,19 @@ final class ImageStore: ObservableObject {
     }
 
     func stopAll() {
-        optimizationTask?.cancel()
-        for task in auxiliaryTasks.values { task.cancel() }
+        // Les tâches annulées continuent de se dérouler un instant (processus
+        // en cours de terminaison, nettoyage des temporaires) : on les garde
+        // pour que le prochain lot les attende.
+        if mainTaskRunning, let task = optimizationTask, let id = mainBatchID {
+            task.cancel()
+            drainingTasks[id] = task
+        }
+        for (id, task) in auxiliaryTasks {
+            task.cancel()
+            drainingTasks[id] = task
+        }
         auxiliaryTasks.removeAll()
+        claims.removeAll()
         mainTaskRunning = false
         isProcessing = false
         for file in files where file.status.currentTool != nil {
@@ -236,28 +301,25 @@ final class ImageStore: ObservableObject {
     }
 
     func reoptimize(_ file: ImageFile) {
-        guard file.status.currentTool == nil else { return }
+        // Refuser un fichier en cours de traitement, mais aussi un fichier qui
+        // attend déjà dans la file d'un lot (statut `.pending`, donc invisible
+        // au seul test du statut).
+        guard file.status.currentTool == nil, claims[file.id] == nil else { return }
+        let batchID = UUID()
+        claims[file.id] = batchID
         file.status = .pending
         file.optimizedSize = nil
+        let previous = Array(drainingTasks.values)
         let level = self.level
-        let overrides = QualityOverrides(
-            useCustom: self.useCustomQuality,
-            jpegLossy: self.jpegLossyOverride,
-            jpegQuality: Int(self.jpegQualityCustom),
-            pngLossy: self.pngLossyOverride,
-            pngQuality: Int(self.pngQualityCustom),
-            preserveTimestamps: self.preserveTimestamps,
-            preserveMetadata: self.preserveMetadata
-        )
+        let overrides = currentOverrides()
         isProcessing = true
-        let taskID = UUID()
         let task = Task {
             defer {
-                self.auxiliaryTasks.removeValue(forKey: taskID)
+                self.auxiliaryTasks.removeValue(forKey: batchID)
                 if self.auxiliaryTasks.isEmpty && !self.mainTaskRunning { self.isProcessing = false }
             }
-            await optimizer.optimize(file: file, level: level, overrides: overrides)
+            await runBatch([file], id: batchID, after: previous, level: level, maxConcurrent: 1, overrides: overrides)
         }
-        auxiliaryTasks[taskID] = task
+        auxiliaryTasks[batchID] = task
     }
 }

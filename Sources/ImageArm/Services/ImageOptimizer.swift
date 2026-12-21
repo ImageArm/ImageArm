@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// Actor qui orchestre le pipeline d'optimisation multi-outils.
 /// Bien que ce soit un actor, la concurrence fonctionne car `run()` suspend via
@@ -49,7 +50,7 @@ actor ImageOptimizer {
     // MARK: - PNG
 
     private func optimizePNG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         let tempPath = path + ".imagearm.tmp"
         let total = actualPNGSteps(level: level, overrides: overrides)
         var step = 0
@@ -118,7 +119,7 @@ actor ImageOptimizer {
     // MARK: - JPEG
 
     private func optimizeJPEG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         let tempPath = path + ".imagearm.tmp"
         let total = actualJPEGSteps(level: level, overrides: overrides)
         var step = 0
@@ -186,11 +187,20 @@ actor ImageOptimizer {
     // MARK: - HEIF
 
     private func optimizeHEIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         let tempPath = path + ".imagearm.tmp"
         let total = actualHEIFSteps(level: level)
         var step = 0
         defer { cleanupTemps(around: path) }
+
+        // Le ré-encodage ImageIO n'écrit que l'image principale : une séquence
+        // ou une image avec gain map HDR / profondeur serait aplatie, et la
+        // sortie — forcément plus petite — remplacerait l'original.
+        guard !Self.reencodingWouldDropContent(atPath: path) else {
+            optiLog("\(file.url.lastPathComponent) : plusieurs images ou données auxiliaires (HDR, profondeur), ignoré pour ne rien perdre", level: .info)
+            await MainActor.run { file.status = .alreadyOptimal }
+            return
+        }
 
         guard copyFile(from: path, to: tempPath) else {
             await setFailed(file, String(localized: "Erreur de copie"))
@@ -262,7 +272,7 @@ actor ImageOptimizer {
     // MARK: - GIF
 
     private func optimizeGIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         guard let gifsicle = toolManager.find("gifsicle") else {
             optiLog("\(file.url.lastPathComponent) : gifsicle non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -297,7 +307,7 @@ actor ImageOptimizer {
     // MARK: - TIFF
 
     private func optimizeTIFF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         guard let tiffutil = toolManager.find("tiffutil") else {
             optiLog("\(file.url.lastPathComponent) : tiffutil non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -328,7 +338,7 @@ actor ImageOptimizer {
     // MARK: - ICNS
 
     private func optimizeICNS(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         guard let iconutil = toolManager.find("iconutil") else {
             optiLog("\(file.url.lastPathComponent) : iconutil non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -372,6 +382,7 @@ actor ImageOptimizer {
         if let oxipng = toolManager.find("oxipng") {
             let pngs = allEntries.filter { $0.hasSuffix(".png") }
             for png in pngs {
+                if Task.isCancelled { break }
                 let pngPath = (tmpIconset as NSString).appendingPathComponent(png)
                 var args = ["-o", "\(level.oxipngLevel)", "--threads", "1"]
                 if overrides.effectiveStripMetadata(level: level) { args += ["--strip", "safe"] }
@@ -410,11 +421,20 @@ actor ImageOptimizer {
     // MARK: - AVIF
 
     private func optimizeAVIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         let tempPath = path + ".imagearm.tmp"
         let total = actualAVIFSteps(level: level)
         var step = 0
         defer { cleanupTemps(around: path) }
+
+        // Le ré-encodage ImageIO n'écrit que l'image principale : une séquence
+        // ou une image avec gain map HDR / profondeur serait aplatie, et la
+        // sortie — forcément plus petite — remplacerait l'original.
+        guard !Self.reencodingWouldDropContent(atPath: path) else {
+            optiLog("\(file.url.lastPathComponent) : plusieurs images ou données auxiliaires (HDR, profondeur), ignoré pour ne rien perdre", level: .info)
+            await MainActor.run { file.status = .alreadyOptimal }
+            return
+        }
 
         guard copyFile(from: path, to: tempPath) else {
             await setFailed(file, String(localized: "Erreur de copie"))
@@ -485,7 +505,7 @@ actor ImageOptimizer {
     // MARK: - SVG
 
     private func optimizeSVG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         guard let svgo = toolManager.find("svgo") else {
             optiLog("\(file.url.lastPathComponent) : svgo non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -531,7 +551,7 @@ actor ImageOptimizer {
     // MARK: - WebP
 
     private func optimizeWebP(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = file.url.path
+        let path = targetPath(of: file)
         guard let cwebp = toolManager.find("cwebp") else {
             optiLog("\(file.url.lastPathComponent) : cwebp non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -660,6 +680,48 @@ actor ImageOptimizer {
         }
     }
 
+    /// Chemin du fichier réellement traité. Si l'entrée est un lien symbolique,
+    /// on travaille sur sa cible : `copyItem` recopierait le lien lui-même, et
+    /// les outils écriraient alors à travers la « copie de travail » directement
+    /// dans l'original — sans backup ni corbeille. En résolvant le lien, la
+    /// cible passe par le pipeline normal (temporaires, backup, corbeille) et
+    /// le lien reste intact.
+    private func targetPath(of file: ImageFile) -> String {
+        let path = file.url.path
+        let type = try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType
+        guard type == .typeSymbolicLink else { return path }
+        return file.url.resolvingSymlinksInPath().path
+    }
+
+    /// Vrai si ré-encoder ce fichier via ImageIO ferait perdre du contenu :
+    /// conteneur à plusieurs images (animation, rafale) ou données auxiliaires
+    /// attachées à l'image principale (gain map HDR, profondeur, masques).
+    /// Les encodeurs de `GPUProcessor` n'écrivent que l'image d'index 0.
+    static func reencodingWouldDropContent(atPath path: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
+            return false  // illisible : le pipeline échouera proprement plus loin
+        }
+        if CGImageSourceGetCount(source) > 1 { return true }
+
+        var auxiliaryTypes: [CFString] = [
+            kCGImageAuxiliaryDataTypeHDRGainMap,
+            kCGImageAuxiliaryDataTypeDepth,
+            kCGImageAuxiliaryDataTypeDisparity,
+            kCGImageAuxiliaryDataTypePortraitEffectsMatte,
+            kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte,
+            kCGImageAuxiliaryDataTypeSemanticSegmentationHairMatte,
+            kCGImageAuxiliaryDataTypeSemanticSegmentationTeethMatte,
+            kCGImageAuxiliaryDataTypeSemanticSegmentationGlassesMatte,
+            kCGImageAuxiliaryDataTypeSemanticSegmentationSkyMatte,
+        ]
+        if #available(macOS 15.0, *) {
+            auxiliaryTypes.append(kCGImageAuxiliaryDataTypeISOGainMap)
+        }
+        return auxiliaryTypes.contains {
+            CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, $0) != nil
+        }
+    }
+
     private func copyFile(from src: String, to dst: String) -> Bool {
         try? FileManager.default.removeItem(atPath: dst)
         return (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil
@@ -722,6 +784,14 @@ actor ImageOptimizer {
         nonisolated(unsafe) var stdoutData = Data()
         nonisolated(unsafe) var stderrData = Data()
 
+        // `Process.terminate()` lève une exception Objective-C (« task not
+        // launched ») si le processus n'a pas démarré. Or `onCancel` s'exécute
+        // immédiatement quand la tâche est déjà annulée à l'entrée de `run()`,
+        // donc avant `process.run()`. Le verrou sérialise lancement et
+        // annulation : on ne termine qu'un processus lancé, et on ne lance pas
+        // un processus déjà annulé.
+        let launch = LaunchState()
+
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 // Enter group BEFORE run() so terminationHandler always finds count > 0,
@@ -741,13 +811,16 @@ actor ImageOptimizer {
                     }
                 }
 
-                do {
-                    try process.run()
-                } catch {
+                let outcome = launch.start { try process.run() }
+                if outcome != .launched {
                     process.terminationHandler = nil
                     readGroup.leave()
                     readGroup.leave()
-                    continuation.resume(returning: ProcessResult(exitCode: -1, stdout: "", stderr: error.localizedDescription))
+                    // Annulé avant lancement : pas de message, comme pour un
+                    // processus terminé par l'annulation (stderr vide).
+                    var message = ""
+                    if case .failed(let description) = outcome { message = description }
+                    continuation.resume(returning: ProcessResult(exitCode: -1, stdout: "", stderr: message))
                     return
                 }
 
@@ -763,8 +836,45 @@ actor ImageOptimizer {
                 }
             }
         } onCancel: {
-            process.terminate()
+            launch.cancel { process.terminate() }
         }
+    }
+}
+
+/// État de lancement d'un `Process`, partagé entre le corps de `run()` et son
+/// gestionnaire d'annulation (qui s'exécute sur un thread quelconque).
+private final class LaunchState: @unchecked Sendable {
+    enum Outcome: Equatable {
+        case launched
+        case cancelled
+        case failed(String)
+    }
+
+    private let lock = NSLock()
+    private var launched = false
+    private var cancelled = false
+
+    /// Lance le processus, sauf si l'annulation est déjà arrivée.
+    func start(_ launchProcess: () throws -> Void) -> Outcome {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return .cancelled }
+        do {
+            try launchProcess()
+            launched = true
+            return .launched
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Termine le processus s'il est lancé ; sinon mémorise l'annulation pour
+    /// que `start` ne le lance pas.
+    func cancel(_ terminate: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        if launched { terminate() }
     }
 }
 

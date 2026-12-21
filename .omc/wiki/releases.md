@@ -2,10 +2,20 @@
 title: Historique des releases
 category: session-log
 tags: [release, changelog, version]
-updated: 2026-09-19
+updated: 2026-12-21
 ---
 
 # Historique des releases ImageArm
+
+## v1.6.2 (build 16) — 2026-12-21
+
+Sécurité : mise à jour des outils embarqués gifsicle 1.100, svgo 4.1.0 et oxipng 10.2.1.
+
+- **gifsicle 1.96 → 1.100** : corrige des écritures hors limites en mémoire au décodage d'un GIF malveillant. Mise à jour recommandée si vous optimisez des GIF de provenance inconnue.
+- **svgo 4.0 → 4.1.0** : analyse XML plus stricte et correctifs de sécurité amont. Un SVG contenant des références de caractères invalides est désormais signalé en erreur au lieu d'être réécrit.
+- **oxipng 10.1.0 → 10.2.1** : optimisation PNG plus rapide, meilleurs résultats sur les images indexées.
+
+Aucun changement d'interface. Tests : 121 au vert.
 
 ## v1.6.1 (build 15) — 2026-09-19
 

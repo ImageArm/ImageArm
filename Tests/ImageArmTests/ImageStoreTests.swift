@@ -184,6 +184,27 @@ final class ImageStoreTests: XCTestCase {
         XCTAssertTrue(store.canClearCompleted)
     }
 
+    // MARK: - Son de fin de traitement
+
+    /// Le son doit rester actif par défaut (comportement historique) et la clé
+    /// de préférence ne doit pas changer : la renommer ferait perdre le choix
+    /// des utilisateurs.
+    func testCompletionSoundPreferenceDefaultsToOnAndPersists() {
+        let key = "playCompletionSound"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertTrue(ImageStore().playCompletionSound, "Actif par défaut")
+
+        store.playCompletionSound = false
+        XCTAssertEqual(UserDefaults.standard.object(forKey: key) as? Bool, false)
+        XCTAssertFalse(ImageStore().playCompletionSound, "Le choix doit survivre à un relancement")
+    }
+
     // MARK: - Dédoublonnage dans un même lot
 
     /// Régression : déposer un dossier et un fichier qu'il contient créait deux
@@ -240,9 +261,11 @@ final class ImageStoreTests: XCTestCase {
 
     /// Les lots écrivent dans les préférences réelles de l'app hôte
     /// (compteurs de don) : on les restaure après chaque test de lot.
+    /// Le son de fin est coupé le temps du test, puis le réglage restauré.
     private func withPreservedDonationCounters(_ body: () async throws -> Void) async rethrows {
-        let keys = ["donationBatchCount", "donationNextPromptAt"]
+        let keys = ["donationBatchCount", "donationNextPromptAt", "playCompletionSound"]
         let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
+        store.playCompletionSound = false
         defer {
             for (key, value) in zip(keys, saved) {
                 if let value { UserDefaults.standard.set(value, forKey: key) }

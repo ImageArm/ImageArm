@@ -12,7 +12,7 @@ struct SettingsView: View {
             toolsTab
                 .tabItem { Label("Outils", systemImage: "wrench.and.screwdriver") }
         }
-        .frame(width: 540, height: 620)
+        .frame(width: 540, height: 690)
         .task { tools = await Task.detached { ToolManager().allTools() }.value }
     }
 
@@ -102,6 +102,10 @@ struct SettingsView: View {
                 Section("Fichiers") {
                     Toggle("Préserver les dates originales des fichiers", isOn: $store.preserveTimestamps)
                     Toggle("Préserver les métadonnées (EXIF, profil couleur)", isOn: $store.preserveMetadata)
+                }
+
+                Section("Son") {
+                    Toggle("Jouer un son à la fin du traitement", isOn: $store.playCompletionSound)
                 }
             }
             .formStyle(.grouped)

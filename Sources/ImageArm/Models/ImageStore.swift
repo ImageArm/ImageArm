@@ -22,6 +22,7 @@ final class ImageStore: ObservableObject {
     @AppStorage("useCustomQuality") var useCustomQuality = false
     @AppStorage("preserveTimestamps") var preserveTimestamps = true
     @AppStorage("preserveMetadata") var preserveMetadata = true
+    @AppStorage("playCompletionSound") var playCompletionSound = true
 
     private static let donationPromptsEnabled = true
     @AppStorage("donationBatchCount") var donationBatchCount = 0
@@ -261,8 +262,10 @@ final class ImageStore: ObservableObject {
             mainTaskRunning = false
             if auxiliaryTasks.isEmpty { isProcessing = false }
             optiLog(String(localized: "Traitement terminé"), level: .success)
-            Self.completionSound?.stop()
-            Self.completionSound?.play()
+            if playCompletionSound {
+                Self.completionSound?.stop()
+                Self.completionSound?.play()
+            }
         }
     }
 

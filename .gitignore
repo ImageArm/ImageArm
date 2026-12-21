@@ -11,6 +11,9 @@ Package.resolved
 # macOS
 .DS_Store
 
+# JetBrains (IntelliJ IDEA, etc.)
+.idea/
+
 # Bun temp files
 *.bun-build
 .*.bun-build

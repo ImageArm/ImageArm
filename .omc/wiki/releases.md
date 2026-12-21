@@ -7,6 +7,16 @@ updated: 2026-12-21
 
 # Historique des releases ImageArm
 
+## v1.6.3 (build 17) — 2026-12-21
+
+Fix: trois défauts du pipeline qui pouvaient toucher à vos fichiers.
+
+- **Plantage à l'arrêt** : cliquer sur Stop pendant un traitement pouvait faire quitter l'application et laisser des fichiers temporaires à côté des images.
+- **Liens symboliques** : optimiser un lien symbolique vers un PNG réécrivait le fichier cible directement, sans passer par la corbeille. La cible est désormais traitée comme n'importe quel fichier (original mis à la corbeille) et le lien reste intact.
+- **HEIC et AVIF à plusieurs images** : un fichier animé, ou une photo portant une gain map HDR ou des données de profondeur, était réduit à sa seule image principale. Ces fichiers sont maintenant laissés intacts.
+
+Tests : 121 → 125.
+
 ## v1.6.2 (build 16) — 2026-12-21
 
 Sécurité : mise à jour des outils embarqués gifsicle 1.100, svgo 4.1.0 et oxipng 10.2.1.

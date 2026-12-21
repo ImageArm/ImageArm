@@ -7,6 +7,17 @@ updated: 2026-12-21
 
 # Historique des releases ImageArm
 
+## v1.7.0 (build 18) — 2026-12-21
+
+Feat: réglage pour couper le son de fin de traitement, et trois corrections du traitement par lots.
+
+- **Son de fin de traitement** : nouvelle section « Son » dans les Réglages pour désactiver le son joué à la fin d'un lot. Il reste actif par défaut.
+- **Fichier traité deux fois** : déposer un fichier déjà en cours de traitement (ou un dossier qui le contient, ou un lien vers lui) ne lance plus un second traitement en parallèle sur le même fichier.
+- **Stop puis Optimiser** : relancer juste après un arrêt attend désormais la fin des tâches annulées. Un fichier interrompu repasse en attente au lieu d'être marqué en échec.
+- **Paquets** : un dossier déposé n'est plus parcouru à l'intérieur des paquets (.app, photothèque, .xcodeproj), dont la signature serait invalidée. Un paquet déposé directement est ignoré.
+
+Tests : 125 → 133.
+
 ## v1.6.3 (build 17) — 2026-12-21
 
 Fix: trois défauts du pipeline qui pouvaient toucher à vos fichiers.

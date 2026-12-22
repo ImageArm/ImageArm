@@ -42,8 +42,9 @@ _bmad-output/
 # Documentation (internal)
 docs/
 
-# Claude Code local config
-.claude/
+# Claude Code local config (les skills du projet, eux, sont versionnés)
+.claude/*
+!.claude/skills/
 
 # GrepAI index
 .grepai/

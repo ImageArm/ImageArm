@@ -81,6 +81,13 @@ bash tools/scripts/update-homebrew-tap.sh 1.3.0    # version explicite
 
 Ce script récupère automatiquement le sha256 du DMG depuis les assets GitHub et push le cask mis à jour. **À lancer systématiquement après chaque `gh release create`.**
 
+### Process de release complet
+
+Toute release passe par le skill **`/release`** (`.claude/skills/release/SKILL.md`) :
+`SKIP_NOTARIZE=1 bash tools/scripts/release.sh <version> "<notes>"` (pas de notarisation),
+puis **wiki GitHub FR/EN, README et `docs/`** — que `release.sh` ne met pas à jour. Une
+release n'est pas terminée tant que la doc ne l'est pas.
+
 ## Conventions
 
 - UI strings and log messages are in **French**

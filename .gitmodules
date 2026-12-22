@@ -1,21 +1,28 @@
 [submodule "tools/submodules/svgo"]
 	path = tools/submodules/svgo
 	url = https://github.com/svg/svgo.git
+	ignore = untracked
 [submodule "tools/submodules/pngquant"]
 	path = tools/submodules/pngquant
 	url = https://github.com/kornelski/pngquant.git
+	ignore = untracked
 [submodule "tools/submodules/oxipng"]
 	path = tools/submodules/oxipng
 	url = https://github.com/shssoichiro/oxipng.git
+	ignore = untracked
 [submodule "tools/submodules/mozjpeg"]
 	path = tools/submodules/mozjpeg
 	url = https://github.com/mozilla/mozjpeg.git
+	ignore = untracked
 [submodule "tools/submodules/libwebp"]
 	path = tools/submodules/libwebp
 	url = https://github.com/webmproject/libwebp.git
+	ignore = untracked
 [submodule "tools/submodules/pngcrush"]
 	path = tools/submodules/pngcrush
 	url = https://github.com/Kjuly/pngcrush.git
+	ignore = untracked
 [submodule "tools/submodules/gifsicle"]
 	path = tools/submodules/gifsicle
 	url = https://github.com/kohler/gifsicle.git
+	ignore = untracked

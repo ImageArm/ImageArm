@@ -1,11 +1,63 @@
 ---
 title: Bugs connus et résolus
 category: debugging
-tags: [bug, fix, diagnostic]
-updated: 2026-09-19
+tags: [bug, fix, diagnostic, concurrence, pipeline]
+updated: 2026-12-21
 ---
 
 # Bugs connus et résolus
+
+> Les correctifs datés « v1.5.0 » ont été publiés en **v1.5.1** : la 1.5.0 n'est jamais sortie (voir [[releases]]).
+
+## Écarts connus (non corrigés)
+
+- **Libellé PNG obsolète dans les Réglages** : `LevelDetailView.pngDetails` (`Views/SettingsView.swift`) affiche encore « 🔲 Metal GPU quantize » en Maximum/Ultra, alors que le quantizer GPU n'est plus appelé depuis la v1.3.0 (pipeline réel : pngquant → oxipng).
+- **`pngquant --strip` codé en dur** : les métadonnées PNG sont supprimées à l'étape pngquant même quand « Préserver les métadonnées » est activé (limitation connue depuis la v1.4.0).
+- **pngcrush encore compilé** : voir [[bugs-connus#gifsicle-jamais-compile]] (décalage inverse).
+
+## fichier-traite-deux-fois
+
+**Symptôme** : un même fichier optimisé deux fois en parallèle, sur les mêmes fichiers temporaires. Déclencheurs : déposer un fichier déjà en file pendant un traitement, « Ré-optimiser » un fichier qui attend son tour, ou déposer un dossier **et** un fichier qu'il contient (ou un lien et sa cible). **Corrigé en v1.7.0**.
+
+**Cause** : un fichier `.pending` peut déjà attendre dans la file d'un lot ; le seul test du statut ne le voyait pas. Et le dédoublonnage de `addFiles` ne portait que sur la liste existante, pas sur le lot en cours d'ajout, ni sur le chemin réel.
+
+**Correctif** (`Models/ImageStore.swift`) : registre `claims: [ImageFile.ID: UUID]` (fichier → lot propriétaire), alimenté par `claim(_:for:)` et libéré par `release(_:from:)` uniquement si le lot est encore propriétaire ; `reoptimize(_:)` refuse un fichier détenu. Clé de dédoublonnage = `url.resolvingSymlinksInPath().path`, partagée par la liste et le lot en cours.
+
+## stop-puis-optimiser
+
+**Symptôme** : Stop puis Optimiser aussitôt faisait tourner l'ancienne tâche (encore en train de se terminer) et la nouvelle sur le même fichier ; un fichier interrompu pouvait rester marqué « échec ». **Corrigé en v1.7.0**.
+
+**Cause** : une tâche annulée continue de se dérouler un instant (processus en cours de terminaison, nettoyage des temporaires). Et un outil tué par l'annulation sort en erreur, que certains pipelines traduisaient en `.failed`.
+
+**Correctif** : `stopAll()` place les tâches annulées dans `drainingTasks` ; `runBatch` attend `previous` (ces tâches) avant de démarrer. Dans `ImageOptimizer.optimize`, si la tâche est annulée, un statut `.failed`/`.processing` repasse à `.pending`. Le test de régression dépend du minutage.
+
+## descente-dans-les-paquets
+
+**Symptôme** : déposer un dossier contenant une `.app` (ou une photothèque, un `.xcodeproj`) optimisait les `.png`/`.icns` à l'intérieur — ce qui invalide la signature de l'application. **Corrigé en v1.7.0**.
+
+**Correctif** : énumération avec `.skipsPackageDescendants`. Cette option ne couvre que les paquets rencontrés en chemin, **pas la racine** : un paquet déposé lui-même est donc testé à part (`isPackageKey`) et ignoré avec un message dans la console.
+
+## crash-annulation-task-not-launched
+
+**Symptôme** : cliquer sur Stop pendant un traitement pouvait faire quitter l'app (`NSInvalidArgumentException` « task not launched ») et laisser des temporaires orphelins. **Corrigé en v1.6.3**.
+
+**Cause** : `withTaskCancellationHandler` exécute `onCancel` immédiatement si la tâche est déjà annulée à l'entrée de `run()`, donc avant `process.run()` ; `Process.terminate()` sur un processus non lancé lève une exception Objective-C.
+
+**Correctif** (`Services/ImageOptimizer.swift`) : `LaunchState` sérialise lancement et annulation par un `NSLock` — on ne termine qu'un processus lancé, on ne lance pas un processus déjà annulé. La boucle oxipng des `.icns` s'arrête aussi à l'annulation.
+
+## lien-symbolique-sans-corbeille
+
+**Symptôme** : optimiser un lien symbolique vers un PNG réécrivait la cible directement, sans sauvegarde ni corbeille. **Corrigé en v1.6.3**.
+
+**Cause** : `copyItem` recopiait le lien lui-même ; les outils écrivaient à travers la « copie de travail » dans l'original.
+
+**Correctif** : `targetPath(of:)` résout le lien ; la cible passe par le pipeline normal et le lien reste intact.
+
+## heic-avif-multi-images
+
+**Symptôme** : un HEIC/AVIF animé, ou une photo portant une gain map HDR / des données de profondeur, était réduit à sa seule image principale — sortie forcément plus petite, donc gardée. **Corrigé en v1.6.3**.
+
+**Correctif** : `ImageOptimizer.reencodingWouldDropContent(atPath:)` (plusieurs images, ou données auxiliaires sur l'index 0) → fichier laissé intact (`alreadyOptimal`).
 
 ## toolbar-items-conditionnels
 
@@ -92,6 +144,13 @@ ssh -G github.com-imagearm | grep identityfile   # révèle l'ordre réel
 **Fix** : `IdentityFile ~/.ssh/id_rsa` sorti du `Host *` de tête et replacé dans un
 `Host *` en **fin** de fichier. La clé par défaut doit toujours être la dernière ;
 les blocs spécifiques passent ainsi en premier. Sauvegarde : `~/.ssh/config.bak-*`.
+
+**Second piège, même symptôme — multiplexage** : avec `ControlMaster auto`, un
+`ControlPath ~/.ssh/cm-%r@%h:%p` est construit sur le `HostName` **résolu**. Or
+`github.com` et `github.com-imagearm` pointent tous deux vers `ssh.github.com:443` : l'alias
+réutilisait la connexion maître ouverte par `github.com`, donc authentifiée en madjuju. Le
+`Host *` de tête utilise désormais `ControlPath ~/.ssh/cm-%r@%n:%p` (`%n` = alias tapé). Voir
+[[release-process]].
 
 ---
 

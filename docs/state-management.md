@@ -1,78 +1,127 @@
 # Gestion d'état — ImageArm
 
-> Mis à jour le 2026-03-31
+> Mis à jour le 2026-12-21 (v1.7.0, build 18)
 
 ## Vue d'ensemble
 
-ImageArm utilise le pattern **ObservableObject** natif de SwiftUI pour la gestion d'état, sans framework tiers (pas de Redux, Combine pipelines, etc.). L'état est centralisé dans deux stores principaux injectés via `@EnvironmentObject`.
+ImageArm utilise le pattern **ObservableObject** natif de SwiftUI pour la gestion d'état, sans framework tiers. L'état est centralisé dans deux stores injectés via `@EnvironmentObject` : `ImageStore` et `LogStore`. Combine n'est utilisé que pour relayer les changements des `ImageFile` vers le store.
 
 ## Stores principaux
 
 ### ImageStore (`Models/ImageStore.swift`)
 
-**Rôle** : Store central de l'application. Gère la liste des fichiers, l'état de traitement, les préférences utilisateur et orchestre l'optimisation.
+**Rôle** : store central de l'application. Gère la liste des fichiers, l'état de traitement, les préférences utilisateur et orchestre les lots d'optimisation.
 
 **Annotations** : `@MainActor final class ImageStore: ObservableObject`
 
+#### État publié
+
 | Propriété | Type | Mécanisme | Description |
 |---|---|---|---|
-| `files` | `[ImageFile]` | `@Published` | Liste des fichiers en cours de traitement |
+| `files` | `[ImageFile]` | `@Published` | Liste des fichiers. Son `didSet` réabonne le store aux `objectWillChange` de chaque `ImageFile` |
 | `showFilePicker` | `Bool` | `@Published` | Contrôle l'affichage du sélecteur de fichiers |
-| `isProcessing` | `Bool` | `@Published` | Indique si un traitement est en cours |
-| `level` | `OptimizationLevel` | `@Published` + UserDefaults | Niveau d'optimisation sélectionné (persisté) |
-| `maxConcurrent` | `Int` | `@AppStorage` | Nombre max de tâches parallèles (défaut: 4) |
-| `jpegLossyOverride` | `Bool` | `@AppStorage` | Override qualité JPEG lossy |
-| `jpegQualityCustom` | `Double` | `@AppStorage` | Qualité JPEG personnalisée |
-| `pngLossyOverride` | `Bool` | `@AppStorage` | Override qualité PNG lossy |
-| `pngQualityCustom` | `Double` | `@AppStorage` | Qualité PNG personnalisée |
-| `useCustomQuality` | `Bool` | `@AppStorage` | Active les réglages manuels |
+| `isProcessing` | `Bool` | `@Published` | Un lot (principal ou auxiliaire) est en cours |
+| `level` | `OptimizationLevel` | `@Published` + UserDefaults (`optimizationLevel`) | Niveau sélectionné (persisté ; Standard par défaut) |
+| `showDonationPrompt` | `Bool` | `@Published` | Affiche l'alerte de don Ko-fi |
+| `donationTriggerCompletedCount`, `donationTriggerTotalSavings` | `Int`, `Int64` | `@Published` | Instantané des chiffres affichés dans l'alerte de don |
 
-**Propriétés calculées** : `totalOriginalSize`, `totalOptimizedSize`, `totalSavings`, `completedCount`
+#### Préférences (`@AppStorage`)
 
-**Actions** : `addFiles(urls:)`, `optimizeAll()`, `stopAll()`, `clearCompleted()`, `clearAll()`, `removeFiles(_:)`, `reoptimize(_:)`
+| Propriété | Clé | Défaut | Description |
+|---|---|---|---|
+| `maxConcurrent` | `maxConcurrent` | 4 | Optimisations simultanées (2/4/8/16 dans les Réglages) |
+| `useCustomQuality` | `useCustomQuality` | `false` | Active les réglages manuels (ignore le niveau pour PNG/JPEG) |
+| `pngLossyOverride` | `pngLossy` | `false` | PNG avec perte (réglage manuel) |
+| `pngQualityCustom` | `pngQualityCustom` | 80 | Qualité PNG (30-100) |
+| `jpegLossyOverride` | `jpegLossy` | `false` | JPEG avec perte (réglage manuel) |
+| `jpegQualityCustom` | `jpegQualityCustom` | 85 | Qualité JPEG (30-100) |
+| `preserveTimestamps` | `preserveTimestamps` | `true` | Restaure dates de création/modification après remplacement |
+| `preserveMetadata` | `preserveMetadata` | `true` | Conserve EXIF / profils couleur (prime sur `level.stripMetadata`) |
+| `playCompletionSound` | `playCompletionSound` | `true` | Joue `/System/Library/Sounds/Glass.aiff` à la fin du lot principal (v1.7.0, Réglages ▸ Son) |
+| `donationBatchCount`, `donationNextPromptAt`, `donationDone` | idem | 0, 2, `false` | Compteurs de l'invitation au don (réinitialisés à chaque changement de version, sauf `donationDone`) |
 
-**Concurrence** : Utilise `TaskGroup` pour exécuter jusqu'à `maxConcurrent` optimisations en parallèle. La tâche est stockée dans `optimizationTask` pour permettre l'annulation via `stopAll()`.
+Les réglages sont figés au démarrage d'un lot : `currentOverrides()` construit un `QualityOverrides` à partir de ces préférences.
+
+#### Propriétés calculées
+
+- `totalOriginalSize`, `totalOptimizedSize`, `totalSavings`, `completedCount`, `firstProcessingFileID` (auto-scroll de la liste)
+- Conditions d'activation partagées par la barre d'outils et la barre des menus : `canOptimize` (`!isProcessing && !files.isEmpty`), `canStop` (`isProcessing`), `canClear`, `canClearCompleted`
+
+#### Actions
+
+`addFiles(urls:)`, `optimizeAll()`, `stopAll()`, `clearCompleted()`, `clearAll()`, `removeFiles(_:)`, `reoptimize(_:)`
+
+#### Ajout de fichiers (`addFiles`)
+
+- Extensions acceptées : `png`, `jpg`, `jpeg`, `heic`, `heif`, `gif`, `tiff`, `tif`, `avif`, `svg`, `webp`, `icns` (`supportedExtensions`)
+- **Dédoublonnage par chemin réel** (`resolvingSymlinksInPath()`) : contre la liste existante **et** contre le lot en cours d'ajout — un dossier et un fichier qu'il contient, ou un lien et sa cible, ne créent qu'une entrée (v1.7.0)
+- **Dossiers** : parcours récursif avec `.skipsHiddenFiles` et `.skipsPackageDescendants` ; un **paquet** déposé directement (`.app`, photothèque, `.xcodeproj`…) est ignoré avec un message dans la console — réécrire les `.png`/`.icns` d'une application invaliderait sa signature (v1.7.0)
+
+#### Lots d'optimisation
+
+Chaque appel à `optimizeAll()` ou `reoptimize(_:)` crée un lot identifié par un `UUID` :
+
+| État interne | Rôle |
+|---|---|
+| `optimizationTask`, `mainBatchID`, `mainTaskRunning` | Lot principal (lancé quand rien ne tourne) |
+| `auxiliaryTasks: [UUID: Task]` | Lots lancés pendant un traitement (dépôt en cours de lot, « Ré-optimiser ») |
+| `claims: [ImageFile.ID: UUID]` | **Registre des fichiers détenus** : fichier en file ou en traitement → lot propriétaire |
+| `drainingTasks: [UUID: Task]` | Lots annulés par `stopAll()` dont les tâches n'ont pas fini de se dérouler |
+
+Déroulé :
+1. `claim(_:for:)` ne retient que les fichiers `.pending` sans propriétaire — un fichier déjà dans la file d'un lot n'est pas relancé une seconde fois en parallèle sur les mêmes temporaires (v1.7.0).
+2. `runBatch` **attend d'abord les `drainingTasks`** (lots annulés), puis traite le lot via `withBoundedConcurrency` (`TaskGroup` limité à `maxConcurrent`).
+3. Après chaque fichier, `release(_:from:)` libère le registre — seulement si le lot en est encore propriétaire (après un Stop, un nouveau lot peut l'avoir repris).
+4. Fin du lot principal : invitation au don éventuelle, `isProcessing = false` si aucune tâche auxiliaire, log « Traitement terminé », son si `playCompletionSound`.
+
+`reoptimize(_:)` refuse un fichier en traitement **ou** déjà détenu par un lot.
+
+`stopAll()` annule la tâche principale et les auxiliaires, les déplace dans `drainingTasks`, vide `claims`, repasse `isProcessing` à `false` et remet en `.pending` les fichiers en cours. Côté `ImageOptimizer`, un fichier interrompu repasse en `.pending` au lieu de `.failed`.
 
 ### LogStore (`Models/LogStore.swift`)
 
-**Rôle** : Singleton pour le journal d'activité de l'application.
+**Rôle** : singleton pour le journal d'activité.
 
 **Annotations** : `@MainActor final class LogStore: ObservableObject`
 
 | Propriété | Type | Mécanisme | Description |
 |---|---|---|---|
-| `entries` | `[LogEntry]` | `@Published` | Entrées du journal (max 500) |
-| `isVisible` | `Bool` | `@Published` | Visibilité de la console |
+| `entries` | `[LogEntry]` | `@Published` | Entrées du journal (500 dernières conservées) |
+| `isVisible` | `Bool` | `@Published` | Visibilité de la console (non persistée) |
 
-**Accès global** : `LogStore.shared` (singleton), `optiLog()` (fonction globale helper)
+**Accès global** : `LogStore.shared` (singleton), `optiLog()` (fonction globale, poste sur le `MainActor`). Niveaux : `info`, `success`, `warning`, `error`, `gpu`.
 
 ### ImageFile (`Models/ImageFile.swift`)
 
-**Rôle** : État observable par fichier.
+**Rôle** : état observable par fichier.
 
 **Annotations** : `@MainActor final class ImageFile: ObservableObject, Identifiable`
 
 | Propriété | Type | Mécanisme | Description |
 |---|---|---|---|
+| `id`, `url`, `format`, `originalSize` | `UUID`, `URL`, `ImageFormat`, `Int64` | `let` | Identité, format détecté par extension, taille initiale |
 | `optimizedSize` | `Int64?` | `@Published` | Taille après optimisation |
-| `status` | `OptimizationStatus` | `@Published` | État courant (pending/processing/done/failed) |
+| `status` | `OptimizationStatus` | `@Published` | État courant |
 
 ## Flux de données
 
 ```
 ImageArmApp
   └─ @StateObject store = ImageStore()
-      ├─ .environmentObject(store) → ContentView
-      │   ├─ FileListView (lecture files, status)
+      ├─ .environmentObject(store) + LogStore.shared → ContentView
+      │   ├─ FileListView (lecture files, status ; menu contextuel)
       │   ├─ DropZoneView (pas d'accès direct au store)
-      │   └─ StatusBarView (lecture totaux, isProcessing)
-      ├─ .environmentObject(store) → SettingsView
-      └─ .environmentObject(LogStore.shared) → LogConsoleView
+      │   ├─ StatusBarView (lecture totaux, isProcessing)
+      │   └─ LogConsoleView (LogStore)
+      ├─ .environmentObject(store) + LogStore.shared → SettingsView
+      └─ .commands → OptimizationCommands(store:logStore:)  (@ObservedObject, pas d'environnement)
 ```
 
 ## Persistance
 
-- **UserDefaults** via `@AppStorage` : préférences utilisateur (niveau, qualité, concurrence)
+- **UserDefaults** via `@AppStorage` (et `UserDefaults` direct pour `level`) : préférences utilisateur
+- **AppKit** : disposition de la barre d'outils (`NSToolbar Configuration mainToolbar`) ; visibilité restaurée par `AppDelegate` (clé `toolbarVisible`)
+- `hasSeenWelcome` (`@AppStorage` dans `ContentView`) : écran d'accueil déjà vu
 - **Pas de base de données** : l'état des fichiers est transitoire (durée de la session)
 - **Pas de cache** : les fichiers sont traités en place sur le disque
 
@@ -88,16 +137,16 @@ enum OptimizationStatus: Equatable {
 }
 ```
 
-Propriétés calculées : `isComplete`, `progress` (0...1), `currentTool`, `stepInfo`
+Propriétés calculées : `isComplete` (`done`, `alreadyOptimal`, `failed`), `progress` (0...1), `currentTool`, `stepInfo`
 
 ## Mode headless
 
 L'application supporte un mode headless (`--headless`) détecté au lancement via `CommandLine.arguments`. Dans ce mode :
-- L'`AppDelegate` traite les fichiers passés en arguments CLI
-- Pas de fenêtre UI affichée
-- Une notification macOS (`UNUserNotification`) est envoyée à la fin du traitement
-- L'application quitte automatiquement après traitement
+- `AppDelegate.runHeadless()` crée son propre `ImageStore`, y ajoute les fichiers/dossiers passés en arguments, puis les optimise directement via un `ImageOptimizer` (`withBoundedConcurrency`), avec le niveau et les réglages enregistrés
+- Pas de fenêtre (politique d'activation `.prohibited`)
+- Une notification macOS (`UNUserNotificationCenter`) résume le résultat
+- L'application quitte : code 0, ou 1 si au moins un fichier a échoué (ou si aucun fichier n'est valide)
 
 ## Localisation
 
-L'interface utilise `Localizable.xcstrings` pour la traduction en 5 langues (fr, en, de, nl, it). La langue de développement est l'anglais (`developmentRegion: en` dans `project.yml`), avec le français comme langue principale de l'UI.
+L'interface utilise `Localizable.xcstrings` (`sourceLanguage: fr`) : les chaînes françaises du code servent de clés, avec des traductions en, de, nl, it. La langue de développement est le **français** (`developmentRegion: fr` dans `project.yml`, `CFBundleDevelopmentRegion = fr` dans `Info.plist`) — elle doit le rester, sinon aucun `fr.lproj` n'est produit et les utilisateurs français retombent sur l'anglais.

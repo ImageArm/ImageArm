@@ -2,10 +2,25 @@
 title: Historique des releases
 category: session-log
 tags: [release, changelog, version]
-updated: 2026-12-21
+updated: 2026-12-24
 ---
 
 # Historique des releases ImageArm
+
+## v1.7.1 (build 19) — 2026-12-24
+
+Fix: les photos HDR, animées ou avec profondeur ne sont plus abîmées, et les images gardent leur orientation.
+
+- **Photos HDR, profondeur, photos animées** : un JPEG qui porte une carte HDR, des données de profondeur, plusieurs images ou une vidéo est désormais laissé intact, comme les HEIC et AVIF depuis la 1.6.3. Le simple aperçu qu'un appareil photo joint à ses JPEG n'empêche pas de les alléger ; il est alors retiré.
+- **Orientation** : quand les métadonnées sont supprimées, une photo prise à la verticale reste droite, en JPEG, HEIC, AVIF, PNG et WebP.
+- **PNG** : une animation garde toutes ses images en Maximum et Ultra. « Préserver les métadonnées » conserve bien l'auteur, les textes, l'Exif et la résolution.
+- **Droits et étiquettes** : l'image optimisée garde les droits d'accès, les partages et les étiquettes du Finder de l'original.
+- **Fichiers verrouillés ou abîmés** : ils sont affichés en échec et ne sont pas modifiés. Les restes d'un arrêt brutal n'empêchent plus d'optimiser une image.
+- **Liste et résultats** : un fichier retiré avant son tour n'est plus traité, les échecs ne sont plus comptés comme optimisés, le gain reste affiché après une ré-optimisation sans effet, et le son de fin ne retentit qu'une fois, quand tout est terminé.
+- **Console** : elle continue de suivre la dernière ligne au-delà de 500 lignes.
+- **Sécurité** : l'application installée ne lance plus d'outil trouvé dans le dossier depuis lequel elle est démarrée.
+
+Tests : 133 → 173.
 
 ## v1.7.0 (build 18) — 2026-12-21
 

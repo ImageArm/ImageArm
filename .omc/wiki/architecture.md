@@ -7,7 +7,7 @@ updated: 2026-12-24
 
 # Architecture ImageArm
 
-App macOS SwiftUI (macOS 14+) qui optimise des images en batch via un pipeline d'outils CLI embarqués et d'encodage matériel (ImageIO / Metal). État décrit : v1.7.0 (build 18), plus les corrections non encore publiées. Formats : PNG, JPEG, HEIF/HEIC, GIF, TIFF, AVIF, SVG, WebP, ICNS.
+App macOS SwiftUI (macOS 14+) qui optimise des images en batch via un pipeline d'outils CLI embarqués et d'encodage matériel (ImageIO / Metal). État décrit : v1.7.1 (build 19). Formats : PNG, JPEG, HEIF/HEIC, GIF, TIFF, AVIF, SVG, WebP, ICNS.
 
 ## Couches principales
 

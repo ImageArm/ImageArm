@@ -1,6 +1,6 @@
 # Gestion d'état — ImageArm
 
-> Mis à jour le 2026-12-24 (v1.7.0, build 18, plus les corrections non encore publiées)
+> Mis à jour le 2026-12-24 (v1.7.1, build 19)
 
 ## Vue d'ensemble
 

@@ -56,7 +56,7 @@ ImageArm est une app macOS native qui **compresse vos images jusqu'à 80 %** san
 | **WebP** | cwebp | — |
 | **ICNS** | iconutil (intégré à macOS) + oxipng | — |
 
-Les HEIC/AVIF à plusieurs images (animation, rafale) ou portant des données auxiliaires (gain map HDR, profondeur) sont laissés intacts pour ne rien perdre.
+Les JPEG/HEIC/AVIF à plusieurs images (animation, rafale) ou portant des données auxiliaires (gain map HDR, profondeur, vidéo d'une photo animée) sont laissés intacts pour ne rien perdre. Seule exception : le simple aperçu qu'un appareil photo joint à ses JPEG, qui est retiré.
 
 ### Comment ça marche
 
@@ -92,7 +92,8 @@ HEIF et AVIF n'ont pas de mode strictement sans perte : dès le niveau Rapide, i
 - **Console de logs** — Afficher/Masquer la console (⇧⌘L) ; suivez chaque étape du pipeline en temps réel, copiez tout en un clic
 - **Son de fin de traitement** — Réglages ▸ Son : « Jouer un son à la fin du traitement » (activé par défaut, désactivable depuis la v1.7.0)
 - **Préservation des dates** — Option (activée par défaut) pour conserver les dates de création et de modification originales après optimisation
-- **Préservation des métadonnées** — Option (activée par défaut) pour conserver EXIF et profils couleur
+- **Préservation des métadonnées** — Option (activée par défaut) pour conserver EXIF et profils couleur (un PNG peut être converti en sRGB en Maximum/Ultra). Désactivée, l'orientation des photos est tout de même gardée
+- **Droits et étiquettes conservés** — Droits d'accès, partages et étiquettes du Finder sont recopiés sur l'image optimisée
 - **Qualité personnalisée** — Réglages manuels PNG/JPEG (avec perte, curseur de qualité) qui priment sur le niveau
 - **Mode headless** — `imagearm *.png` (wrapper CLI) pour vos scripts et la CI
 - **Quick Action Finder** — Clic droit > Actions rapides > Optimiser avec ImageArm
@@ -198,7 +199,7 @@ ImageArm
 │   ├── Commands/        # Menu Optimisation (miroir de la barre d'outils)
 │   ├── Utils/           # DesignTokens, FileSizeFormatter, ToolbarItemID
 │   └── ImageArmApp.swift
-├── Tests/ImageArmTests/ # 133 tests XCTest
+├── Tests/ImageArmTests/ # 173 tests XCTest
 ├── tools/
 │   ├── Makefile         # Build system outils CLI
 │   ├── scripts/         # Scripts de compilation par outil, release.sh
@@ -239,7 +240,7 @@ ImageArm is a native macOS app that **compresses your images up to 80%** with no
 | **WebP** | cwebp | — |
 | **ICNS** | iconutil (built into macOS) + oxipng | — |
 
-Multi-image HEIC/AVIF files (animations, bursts) and files carrying auxiliary data (HDR gain map, depth) are left untouched so nothing is lost.
+Multi-image JPEG/HEIC/AVIF files (animations, bursts) and files carrying auxiliary data (HDR gain map, depth, motion photo video) are left untouched so nothing is lost. The only exception is the plain preview a camera attaches to its JPEGs, which is removed.
 
 ### How it works
 
@@ -275,7 +276,8 @@ HEIF and AVIF have no strictly lossless mode: from the Quick level on, they are 
 - **Live log console** — Show/Hide Console (⇧⌘L); watch every pipeline step in real time, copy all logs in one click
 - **Completion sound** — Settings ▸ Sound: "Play a sound when processing finishes" (on by default, can be turned off since v1.7.0)
 - **File date preservation** — Option (enabled by default) to keep original creation and modification dates after optimization
-- **Metadata preservation** — Option (enabled by default) to keep EXIF and color profiles
+- **Metadata preservation** — Option (enabled by default) to keep EXIF and color profiles (a PNG may be converted to sRGB at Maximum/Ultra). When off, photo orientation is still kept
+- **Permissions and tags kept** — Access permissions, sharing (ACLs) and Finder tags are copied to the optimized image
 - **Custom quality** — Manual PNG/JPEG settings (lossy toggle, quality slider) that override the level
 - **Headless mode** — `imagearm *.png` (CLI wrapper) for scripts and CI
 - **Finder Quick Action** — Right-click > Quick Actions > Optimize with ImageArm
@@ -381,7 +383,7 @@ ImageArm
 │   ├── Commands/        # Optimization menu (mirrors the toolbar)
 │   ├── Utils/           # DesignTokens, FileSizeFormatter, ToolbarItemID
 │   └── ImageArmApp.swift
-├── Tests/ImageArmTests/ # 133 XCTest tests
+├── Tests/ImageArmTests/ # 173 XCTest tests
 ├── tools/
 │   ├── Makefile         # CLI tools build system
 │   ├── scripts/         # Per-tool build scripts, release.sh

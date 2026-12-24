@@ -17,7 +17,7 @@ updated: 2026-12-24
 
 ## image-couchee-sans-metadonnees
 
-**Symptôme** : métadonnées supprimées, une photo prise à la verticale s'affichait couchée. **Corrigé après la v1.7.0** pour JPEG, HEIC, AVIF, PNG et WebP.
+**Symptôme** : métadonnées supprimées, une photo prise à la verticale s'affichait couchée. **Corrigé en v1.7.1** pour JPEG, HEIC, AVIF, PNG et WebP.
 
 **Cause** : les outils retirent l'orientation avec le reste, sans tourner les pixels ; et ImageIO écrit une rotation nulle dans tout AVIF.
 
@@ -25,25 +25,25 @@ updated: 2026-12-24
 
 ## jpeg-contenu-perdu
 
-**Symptôme** : un JPEG HDR, avec profondeur, à plusieurs images ou suivi d'une vidéo (photo animée Android) était réduit à son image principale. **Corrigé après la v1.7.0**.
+**Symptôme** : un JPEG HDR, avec profondeur, à plusieurs images ou suivi d'une vidéo (photo animée Android) était réduit à son image principale. **Corrigé en v1.7.1**.
 
 **Correctif** : `JPEGSegments.announcesExtraContent(in:)` complète ImageIO, qui ne voit pas tous ces contenus. Un JPEG dont les seules images supplémentaires sont des aperçus d'appareil photo est bien allégé, et les perd. **Dans le doute, la photo reste intacte.**
 
 ## png-anime-et-metadonnees
 
-**Symptôme** : en Maximum/Ultra, un PNG animé perdait ses images sauf la première, et un PNG perdait auteur, textes et résolution même avec « Préserver les métadonnées ». **Corrigé après la v1.7.0**.
+**Symptôme** : en Maximum/Ultra, un PNG animé perdait ses images sauf la première, et un PNG perdait auteur, textes et résolution même avec « Préserver les métadonnées ». **Corrigé en v1.7.1**.
 
 **Correctif** : pngquant sauté pour un PNG animé, `--strip` conditionnel, textes et Exif remis par `PNGChunks`.
 
 ## droits-et-restes
 
-**Symptôme** : le fichier optimisé perdait droits, partages et étiquettes du Finder ; un reste d'arrêt brutal empêchait de retraiter une image ; un fichier verrouillé laissait des temporaires. **Corrigé après la v1.7.0**.
+**Symptôme** : le fichier optimisé perdait droits, partages et étiquettes du Finder ; un reste d'arrêt brutal empêchait de retraiter une image ; un fichier verrouillé laissait des temporaires. **Corrigé en v1.7.1**.
 
 **Correctif** : `Utils/FileAccess.swift`, appelé par `safeReplace` avant la mise en place ; nettoyage au début du traitement ; `freeBackupPath(for:)` ne touche jamais une ancienne sauvegarde.
 
 ## outil-du-dossier-courant
 
-**Symptôme** : lancée depuis un dossier téléchargé, l'app installée pouvait exécuter un outil de `./tools/bin`, et svgo une configuration de ce dossier. **Corrigé après la v1.7.0**.
+**Symptôme** : lancée depuis un dossier téléchargé, l'app installée pouvait exécuter un outil de `./tools/bin`, et svgo une configuration de ce dossier. **Corrigé en v1.7.1**.
 
 **Correctif** : `ToolManager.searchPaths(isBundle:)` et outils lancés depuis `/`.
 

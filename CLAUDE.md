@@ -21,7 +21,7 @@ xcodebuild -project ImageArm.xcodeproj -scheme ImageArm -configuration Release b
 
 To regenerate the `.xcodeproj` after modifying `project.yml`: `xcodegen generate` (requires `brew install xcodegen`).
 
-Test suite: **XCTest**, 133 tests in `Tests/ImageArmTests/`.
+Test suite: **XCTest**, 173 tests in `Tests/ImageArmTests/`.
 
 ```bash
 xcodebuild -project ImageArm.xcodeproj -scheme ImageArm -destination 'platform=macOS' test

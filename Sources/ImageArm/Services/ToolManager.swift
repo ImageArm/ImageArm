@@ -22,10 +22,11 @@ final class ToolManager: Sendable {
 
     // MARK: - Chemins de recherche
 
-    private static let devSearchPaths: [String] = {
+    /// Le dossier courant n'est cherché qu'en développement : l'app installée
+    /// peut être lancée depuis un dossier téléchargé, qui fournirait l'outil.
+    static func searchPaths(isBundle: Bool) -> [String] {
         let toolsBin = FileManager.default.currentDirectoryPath + "/tools/bin"
-        return [
-            toolsBin,
+        return (isBundle ? [] : [toolsBin]) + [
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/opt/local/bin",
@@ -34,7 +35,7 @@ final class ToolManager: Sendable {
             "/usr/local/opt/mozjpeg/bin",
             "/opt/local/opt/mozjpeg/bin",
         ]
-    }()
+    }
 
     private let pathCache: [String: String]
 
@@ -94,7 +95,7 @@ final class ToolManager: Sendable {
         }
 
         // Fallback dev (ou bundle si non trouvé dans Contents/MacOS/)
-        for dir in devSearchPaths {
+        for dir in searchPaths(isBundle: isBundle) {
             let path = "\(dir)/\(name)"
             if FileManager.default.isExecutableFile(atPath: path) {
                 return path

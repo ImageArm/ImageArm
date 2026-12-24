@@ -81,10 +81,10 @@ struct LogConsoleView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                 }
-                .onChange(of: logStore.entries.count) { _, _ in
-                    if let last = logStore.entries.last {
+                .onChange(of: logStore.lastEntryID) { _, lastID in
+                    if let lastID {
                         withAnimation(.easeOut(duration: 0.1)) {
-                            proxy.scrollTo(last.id, anchor: .bottom)
+                            proxy.scrollTo(lastID, anchor: .bottom)
                         }
                     }
                 }

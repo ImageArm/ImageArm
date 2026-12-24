@@ -138,4 +138,12 @@ final class OptimizationLevelTests: XCTestCase {
     func testTotalStepsUnknownIsZero() {
         XCTAssertEqual(OptimizationLevel.standard.totalSteps(for: .unknown), 0)
     }
+
+    // MARK: - Détail affiché dans les Réglages
+
+    @MainActor
+    func testSettingsListOnlyRealPNGSteps() {
+        XCTAssertEqual(LevelDetailView(level: .high).pngDetails, ["pngquant 60-85%", "oxipng -o6"])
+        XCTAssertEqual(LevelDetailView(level: .ultra).pngDetails, ["pngquant 45-75%", "oxipng -o6"])
+    }
 }

@@ -251,13 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Résumé
-        let totalFiles = store.files.count
-        let doneFiles = store.files.filter { $0.status.isComplete }.count
-        let totalSaved = store.totalSavings
         let hasErrors = store.files.contains { if case .failed = $0.status { return true } else { return false } }
-
-        let formattedSaved = ByteCountFormatter.string(fromByteCount: totalSaved, countStyle: .file)
-        let summary = "\(doneFiles)/\(totalFiles) fichiers optimisés — \(formattedSaved) économisés"
+        let summary = store.headlessSummary
         optiLog("Headless : \(summary)", level: hasErrors ? .warning : .success)
 
         // Notification macOS

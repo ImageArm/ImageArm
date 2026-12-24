@@ -1,6 +1,6 @@
 # Gestion d'état — ImageArm
 
-> Mis à jour le 2026-12-21 (v1.7.0, build 18)
+> Mis à jour le 2026-12-24 (v1.7.0, build 18, plus les corrections non encore publiées)
 
 ## Vue d'ensemble
 
@@ -37,14 +37,14 @@ ImageArm utilise le pattern **ObservableObject** natif de SwiftUI pour la gestio
 | `jpegQualityCustom` | `jpegQualityCustom` | 85 | Qualité JPEG (30-100) |
 | `preserveTimestamps` | `preserveTimestamps` | `true` | Restaure dates de création/modification après remplacement |
 | `preserveMetadata` | `preserveMetadata` | `true` | Conserve EXIF / profils couleur (prime sur `level.stripMetadata`) |
-| `playCompletionSound` | `playCompletionSound` | `true` | Joue `/System/Library/Sounds/Glass.aiff` à la fin du lot principal (v1.7.0, Réglages ▸ Son) |
+| `playCompletionSound` | `playCompletionSound` | `true` | Joue `/System/Library/Sounds/Glass.aiff` quand le dernier lot est fini (v1.7.0, Réglages ▸ Son) |
 | `donationBatchCount`, `donationNextPromptAt`, `donationDone` | idem | 0, 2, `false` | Compteurs de l'invitation au don (réinitialisés à chaque changement de version, sauf `donationDone`) |
 
 Les réglages sont figés au démarrage d'un lot : `currentOverrides()` construit un `QualityOverrides` à partir de ces préférences.
 
 #### Propriétés calculées
 
-- `totalOriginalSize`, `totalOptimizedSize`, `totalSavings`, `completedCount`, `firstProcessingFileID` (auto-scroll de la liste)
+- `totalOriginalSize`, `totalOptimizedSize`, `totalSavings`, `completedCount` (terminés, échecs compris), `optimizedCount` (sans les échecs ; « déjà optimal » compte), `resultSummary`, `headlessSummary`, `firstProcessingFileID` (auto-scroll de la liste)
 - Conditions d'activation partagées par la barre d'outils et la barre des menus : `canOptimize` (`!isProcessing && !files.isEmpty`), `canStop` (`isProcessing`), `canClear`, `canClearCompleted`
 
 #### Actions
@@ -63,20 +63,22 @@ Chaque appel à `optimizeAll()` ou `reoptimize(_:)` crée un lot identifié par 
 
 | État interne | Rôle |
 |---|---|
-| `optimizationTask`, `mainBatchID`, `mainTaskRunning` | Lot principal (lancé quand rien ne tourne) |
-| `auxiliaryTasks: [UUID: Task]` | Lots lancés pendant un traitement (dépôt en cours de lot, « Ré-optimiser ») |
-| `claims: [ImageFile.ID: UUID]` | **Registre des fichiers détenus** : fichier en file ou en traitement → lot propriétaire |
+| `activeBatches: [UUID: Task]` | Lots en cours, quelle que soit leur origine (« Optimiser », dépôt pendant un traitement, « Ré-optimiser ») |
+| `claims` | **Registre des fichiers détenus** : chemin réel d'un fichier en file ou en traitement → lot propriétaire |
+| `running` | Fichiers en cours de réécriture, même retirés de la liste ; un second traitement du même fichier attend la fin du premier |
+| `completionToAnnounce` | Un « Optimiser » s'est terminé : la fin sera annoncée quand plus aucun lot ne tournera |
 | `drainingTasks: [UUID: Task]` | Lots annulés par `stopAll()` dont les tâches n'ont pas fini de se dérouler |
 
 Déroulé :
 1. `claim(_:for:)` ne retient que les fichiers `.pending` sans propriétaire — un fichier déjà dans la file d'un lot n'est pas relancé une seconde fois en parallèle sur les mêmes temporaires (v1.7.0).
 2. `runBatch` **attend d'abord les `drainingTasks`** (lots annulés), puis traite le lot via `withBoundedConcurrency` (`TaskGroup` limité à `maxConcurrent`).
-3. Après chaque fichier, `release(_:from:)` libère le registre — seulement si le lot en est encore propriétaire (après un Stop, un nouveau lot peut l'avoir repris).
-4. Fin du lot principal : invitation au don éventuelle, `isProcessing = false` si aucune tâche auxiliaire, log « Traitement terminé », son si `playCompletionSound`.
+3. Un fichier retiré de la liste avant son tour perd sa place dans le registre et n'est pas traité ; retiré pendant son traitement, celui-ci va au bout. Remis dans la liste, il attend la fin du premier traitement.
+4. Après chaque fichier, `release(_:from:)` libère le registre — seulement si le lot en est encore propriétaire (après un Stop, un nouveau lot peut l'avoir repris).
+5. Fin du **dernier** lot en cours (`batchEnded`) : `isProcessing = false`, puis, une seule fois, log « Traitement terminé » et son si `playCompletionSound`. « Ré-optimiser » seul reste silencieux.
 
 `reoptimize(_:)` refuse un fichier en traitement **ou** déjà détenu par un lot.
 
-`stopAll()` annule la tâche principale et les auxiliaires, les déplace dans `drainingTasks`, vide `claims`, repasse `isProcessing` à `false` et remet en `.pending` les fichiers en cours. Côté `ImageOptimizer`, un fichier interrompu repasse en `.pending` au lieu de `.failed`.
+`stopAll()` annule tous les lots en cours, les déplace dans `drainingTasks`, vide `claims`, repasse `isProcessing` à `false` et remet en `.pending` les fichiers en cours. Côté `ImageOptimizer`, un fichier interrompu repasse en `.pending` au lieu de `.failed`.
 
 ### LogStore (`Models/LogStore.swift`)
 
@@ -88,6 +90,7 @@ Déroulé :
 |---|---|---|---|
 | `entries` | `[LogEntry]` | `@Published` | Entrées du journal (500 dernières conservées) |
 | `isVisible` | `Bool` | `@Published` | Visibilité de la console (non persistée) |
+| `lastEntryID` | `LogEntry.ID?` | calculé | Ligne suivie par la console : le nombre de lignes ne change plus au-delà de 500 |
 
 **Accès global** : `LogStore.shared` (singleton), `optiLog()` (fonction globale, poste sur le `MainActor`). Niveaux : `info`, `success`, `warning`, `error`, `gpu`.
 
@@ -99,8 +102,9 @@ Déroulé :
 
 | Propriété | Type | Mécanisme | Description |
 |---|---|---|---|
-| `id`, `url`, `format`, `originalSize` | `UUID`, `URL`, `ImageFormat`, `Int64` | `let` | Identité, format détecté par extension, taille initiale |
-| `optimizedSize` | `Int64?` | `@Published` | Taille après optimisation |
+| `id`, `url`, `realPath`, `format` | `UUID`, `URL`, `String`, `ImageFormat` | `let` | Identité, fichier réellement traité (liens résolus), format détecté par extension |
+| `originalSize` | `Int64` | `@Published` (lecture seule) | Taille de l'image visée, liens résolus |
+| `optimizedSize` | `Int64?` | `@Published` | Taille après optimisation. Le gain reste affiché si une ré-optimisation ne trouve pas mieux, échoue ou est arrêtée ; `refreshSize()` repart de zéro si l'image a changé entre-temps |
 | `status` | `OptimizationStatus` | `@Published` | État courant |
 
 ## Flux de données

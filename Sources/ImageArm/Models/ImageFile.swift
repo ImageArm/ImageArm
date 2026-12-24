@@ -14,6 +14,13 @@ enum OptimizationStatus: Equatable {
         }
     }
 
+    var isOptimized: Bool {
+        switch self {
+        case .done, .alreadyOptimal: return true
+        default: return false
+        }
+    }
+
     var progress: Double {
         switch self {
         case .pending: return 0
@@ -63,9 +70,13 @@ enum ImageFormat: String, CaseIterable {
 final class ImageFile: ObservableObject, Identifiable {
     let id = UUID()
     let url: URL
+    /// Fichier réellement traité, liens symboliques résolus. Travailler sur le
+    /// lien lui-même en ferait recopier un lien, et les outils écriraient à
+    /// travers la « copie de travail » dans l'original, sans backup ni corbeille.
+    let realPath: String
     let format: ImageFormat
-    let originalSize: Int64
 
+    @Published private(set) var originalSize: Int64
     @Published var optimizedSize: Int64?
     @Published var status: OptimizationStatus = .pending
 
@@ -84,7 +95,25 @@ final class ImageFile: ObservableObject, Identifiable {
     init(url: URL) {
         self.url = url
         self.format = ImageFormat.detect(from: url)
-        self.originalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        self.realPath = Self.realPath(of: url)
+        self.originalSize = Self.sizeOnDisk(realPath)
+    }
+
+    /// À appeler au début d'un traitement : si l'image n'a plus la taille
+    /// connue, le gain affiché ne la concerne plus et le calcul repart de zéro.
+    func refreshSize() {
+        let current = Self.sizeOnDisk(realPath)
+        guard current != optimizedSize ?? originalSize else { return }
+        originalSize = current
+        optimizedSize = nil
+    }
+
+    static func realPath(of url: URL) -> String {
+        url.resolvingSymlinksInPath().path
+    }
+
+    private static func sizeOnDisk(_ path: String) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
     }
 }
 

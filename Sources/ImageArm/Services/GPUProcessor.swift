@@ -53,7 +53,7 @@ final class GPUProcessor: @unchecked Sendable {
     // MARK: - PNG Lossy Quantization (GPU-accelerated)
 
     /// Dimension maximale pour éviter les bombes de décompression (OOM/crash)
-    private static let maxTextureDimension = 16384
+    static let maxTextureDimension = 16384
 
     /// Quantize PNG colors using GPU dithering, similar to pngquant but Metal-accelerated
     func quantizePNG(inputPath: String, outputPath: String, quality: Int) throws {
@@ -218,13 +218,8 @@ final class GPUProcessor: @unchecked Sendable {
             kCGImageDestinationOptimizeColorForSharing: true,
         ]
 
-        if !stripMetadata,
-           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: inputPath) as CFURL, nil),
-           let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            // Preserve original metadata
-            for (key, value) in metadata {
-                options[key] = value
-            }
+        for (key, value) in metadataToKeep(from: inputPath, stripMetadata: stripMetadata) {
+            options[key] = value
         }
 
         CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
@@ -253,12 +248,8 @@ final class GPUProcessor: @unchecked Sendable {
             kCGImageDestinationOptimizeColorForSharing: true,
         ]
 
-        if !stripMetadata,
-           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: inputPath) as CFURL, nil),
-           let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            for (key, value) in metadata {
-                options[key] = value
-            }
+        for (key, value) in metadataToKeep(from: inputPath, stripMetadata: stripMetadata) {
+            options[key] = value
         }
 
         CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
@@ -288,12 +279,8 @@ final class GPUProcessor: @unchecked Sendable {
             kCGImageDestinationLossyCompressionQuality: 1.0 as Float,
         ]
 
-        if !stripMetadata,
-           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: inputPath) as CFURL, nil),
-           let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            for (key, value) in metadata {
-                options[key] = value
-            }
+        for (key, value) in metadataToKeep(from: inputPath, stripMetadata: stripMetadata) {
+            options[key] = value
         }
 
         CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
@@ -325,18 +312,35 @@ final class GPUProcessor: @unchecked Sendable {
             kCGImageDestinationLossyCompressionQuality: Float(quality) / 100.0,
         ]
 
-        if !stripMetadata,
-           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: inputPath) as CFURL, nil),
-           let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            for (key, value) in metadata {
-                options[key] = value
-            }
+        for (key, value) in metadataToKeep(from: inputPath, stripMetadata: stripMetadata) {
+            options[key] = value
         }
 
         CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
             throw GPUError.processingFailed
         }
+        try restoreAVIFOrientation(from: inputPath, to: outputPath)
+    }
+
+    /// ImageIO écrit toujours une rotation nulle (`irot`) dans un AVIF, quelle que
+    /// soit l'orientation demandée. On la corrige sur place ; une orientation en
+    /// miroir n'a pas d'équivalent, l'encodage est alors refusé.
+    private func restoreAVIFOrientation(from inputPath: String, to outputPath: String) throws {
+        let expected = orientation(of: inputPath)
+        guard orientation(of: outputPath) != expected else { return }
+
+        let url = URL(fileURLWithPath: outputPath)
+        var data = try Data(contentsOf: url)
+        // Quarts de tour dans le sens inverse des aiguilles d'une montre.
+        let quarterTurns: [Int: UInt8] = [1: 0, 8: 1, 3: 2, 6: 3]
+        guard let turns = quarterTurns[expected],
+              let box = data.range(of: Data([0, 0, 0, 9]) + Data("irot".utf8)) else {
+            throw GPUError.processingFailed
+        }
+        data[box.upperBound] = turns
+        try data.write(to: url)
+        guard orientation(of: outputPath) == expected else { throw GPUError.processingFailed }
     }
 
     func encodeAVIFMaxQuality(inputPath: String, outputPath: String, stripMetadata: Bool) throws {
@@ -345,6 +349,20 @@ final class GPUProcessor: @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    private func orientation(of path: String) -> Int {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return 1 }
+        return properties[kCGImagePropertyOrientation] as? Int ?? 1
+    }
+
+    /// L'orientation est gardée même sans les métadonnées : les pixels ne sont
+    /// pas tournés à l'encodage, la photo s'afficherait couchée.
+    private func metadataToKeep(from path: String, stripMetadata: Bool) -> [CFString: Any] {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [:] }
+        return stripMetadata ? metadata.filter { $0.key == kCGImagePropertyOrientation } : metadata
+    }
 
     private func loadCGImage(from path: String) -> CGImage? {
         let url = URL(fileURLWithPath: path)

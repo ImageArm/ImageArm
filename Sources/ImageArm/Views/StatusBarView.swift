@@ -41,7 +41,7 @@ struct StatusBarView: View {
                             .font(.title2)
                             .fontWeight(.bold)
                             .foregroundStyle(DesignTokens.StatusColor.success)
-                        Text("\(store.completedCount) fichiers optimisés")
+                        Text("\(store.optimizedCount) fichiers optimisés")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -52,7 +52,7 @@ struct StatusBarView: View {
 
                     // CopyResultButton
                     Button {
-                        let summary = resultSummary
+                        let summary = store.resultSummary
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(summary, forType: .string)
                     } label: {
@@ -129,13 +129,5 @@ struct StatusBarView: View {
             return info
         }
         return String(localized: "\(processing.count) en cours")
-    }
-
-    private var resultSummary: String {
-        let saved = FileSizeFormatter.format(store.totalSavings)
-        let pct = store.totalOriginalSize > 0
-            ? Double(store.totalSavings) / Double(store.totalOriginalSize) * 100
-            : 0
-        return "ImageArm : \(store.completedCount) fichiers optimisés, \(saved) économisés (\(String(format: "%.1f%%", pct)))"
     }
 }

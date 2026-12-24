@@ -1,6 +1,6 @@
 # Guide de développement — ImageArm
 
-> Mis à jour le 2026-12-21 (v1.7.0, build 18)
+> Mis à jour le 2026-12-24 (v1.7.0, build 18, plus les corrections non encore publiées)
 
 ## Prérequis
 
@@ -45,7 +45,7 @@ make -f tools/Makefile sign-tools
 
 > `pngcrush` est encore compilé par `make tools` (il figure dans `TOOLS` du Makefile) mais n'est plus copié dans le bundle depuis son retrait du pipeline PNG en v1.3.0.
 
-> Si un outil est absent du bundle, `ToolManager` le cherche dans `./tools/bin`, puis Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`, MacPorts `/opt/local/bin`), `/usr/bin` et les kegs mozjpeg. Les outils manquants sont silencieusement ignorés. L'onglet Réglages ▸ Outils affiche le chemin résolu de chacun.
+> Si un outil est absent du bundle, `ToolManager` le cherche dans `./tools/bin` (en développement seulement), puis Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`, MacPorts `/opt/local/bin`), `/usr/bin` et les kegs mozjpeg. Les outils manquants sont silencieusement ignorés. L'onglet Réglages ▸ Outils affiche le chemin résolu de chacun.
 
 ## Build
 
@@ -68,7 +68,7 @@ Le binaire se trouve dans `DerivedData/` (ou via Xcode : Product → Show Build 
 xcodebuild -project ImageArm.xcodeproj -scheme ImageArm -destination 'platform=macOS' test
 ```
 
-Suite **XCTest** de **133 tests** répartis dans 13 fichiers de `Tests/ImageArmTests/`. Les 2 `GPUBenchmarkTests` sont skippés tant que le corpus d'images de `Tests/fixtures/benchmark/` est absent (images gitignorées ; seuls les scripts et rapports sont versionnés) — c'est normal. Les tests tournent contre les outils réellement trouvés par `ToolManager` : compiler `tools/bin/` d'abord.
+Suite **XCTest** de **173 tests** répartis dans 13 fichiers de `Tests/ImageArmTests/`. Les 2 `GPUBenchmarkTests` sont skippés tant que le corpus d'images de `Tests/fixtures/benchmark/` est absent (images gitignorées ; seuls les scripts et rapports sont versionnés) — c'est normal. Les tests tournent contre les outils réellement trouvés par `ToolManager` : compiler `tools/bin/` d'abord.
 
 ## Lancer l'application
 
@@ -157,7 +157,8 @@ Voir [Arborescence source](./source-tree-analysis.md) pour le détail complet.
 | Metal inline shaders | String source compilée runtime | Évite la complexité d'un bundle .metallib |
 | Pipeline compétitif | keepBest() | Le plus petit résultat gagne, maximise la compression |
 | Outils CLI optionnels | Dégradation gracieuse | L'app reste fonctionnelle sans un outil donné |
-| preserveMetadata | Toggle global AppStorage (défaut `true`) | Préserve EXIF/ICC/commentaires — cwebp : flag `-metadata all` (inverse) ; svgo : config `.mjs` dans le dossier temporaire ; exception : `pngquant --strip` codé en dur |
+| preserveMetadata | Toggle global AppStorage (défaut `true`) | Préserve EXIF/ICC/commentaires — cwebp : flag `-metadata all` (inverse) ; svgo : config `.mjs` dans le dossier temporaire ; PNG : textes et Exif remis après pngquant. L'orientation est gardée dans tous les cas |
+| Contenu avant gain | Photo intacte dès qu'un contenu supplémentaire est présent ou douteux | Un fichier amputé est toujours plus petit, donc gagnerait ; seul un aperçu identifié peut être perdu |
 | Registre des lots | `claims` + `drainingTasks` dans `ImageStore` | Un fichier n'est jamais traité deux fois en parallèle (v1.7.0) |
 
 ## Notarisation

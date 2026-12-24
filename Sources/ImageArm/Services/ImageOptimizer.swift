@@ -7,10 +7,26 @@ import ImageIO
 actor ImageOptimizer {
     private let toolManager = ToolManager()
     private let gpu = GPUProcessor.shared
+    private let trash: @Sendable (URL) throws -> Void
+
+    init(trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
+        self.trash = trash
+        // Les outils créent leurs sorties à côté de l'original : sans cela, une
+        // image privée serait lisible par les autres comptes pendant le traitement.
+        umask(0o077)
+    }
 
     func optimize(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides = .none) async {
         guard !Task.isCancelled else {
             await MainActor.run { file.status = .pending }
+            return
+        }
+
+        await file.refreshSize()
+        let path = file.realPath
+        cleanupTemps(around: path)  // restes d'un arrêt brutal
+        guard !FileAccess.isLocked(path) else {
+            await setFailed(file, String(localized: "Erreur remplacement"))
             return
         }
 
@@ -44,8 +60,7 @@ actor ImageOptimizer {
 
     // MARK: - Actual step counts (accounts for missing tools)
 
-    private func actualPNGSteps(level: OptimizationLevel, overrides: QualityOverrides) -> Int {
-        let pngIsLossy = overrides.effectivePNGLossy(level: level)
+    private func actualPNGSteps(pngIsLossy: Bool) -> Int {
         var steps = 0
         if pngIsLossy && toolManager.find("pngquant") != nil { steps += 1 }
         if toolManager.find("oxipng") != nil { steps += 1 }
@@ -63,9 +78,11 @@ actor ImageOptimizer {
     // MARK: - PNG
 
     private func optimizePNG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         let tempPath = path + ".imagearm.tmp"
-        let total = actualPNGSteps(level: level, overrides: overrides)
+        // pngquant n'écrit que la première image d'un PNG animé.
+        let pngIsLossy = overrides.effectivePNGLossy(level: level) && !Self.hasSeveralImages(atPath: path)
+        let total = actualPNGSteps(pngIsLossy: pngIsLossy)
         var step = 0
         defer { cleanupTemps(around: path) }
 
@@ -76,7 +93,8 @@ actor ImageOptimizer {
 
         var bestPath = tempPath
         var bestSize = fileSize(tempPath)
-        let pngIsLossy = overrides.effectivePNGLossy(level: level)
+        var toolReads: [Bool] = []
+        let stripMetadata = overrides.effectiveStripMetadata(level: level)
         let pngQRange = overrides.effectivePNGQualityRange(level: level)
 
         // --- pngquant (lossy quantization) ---
@@ -86,15 +104,13 @@ actor ImageOptimizer {
             await setProcessing(file, "pngquant", step: step, total: total)
             let quantOut = tempPath + ".quant.png"
             let (minQ, maxQ) = pngQRange
-            let result = await run(pngquant, args: [
-                "--force",
-                "--quality=\(minQ)-\(maxQ)",
-                "--speed=1",
-                "--strip",
-                "--output", quantOut,
-                tempPath
-            ])
-            if result.exitCode == 0 {
+            var args = ["--force", "--quality=\(minQ)-\(maxQ)", "--speed=1"]
+            if stripMetadata { args.append("--strip") }
+            args += ["--output", quantOut, tempPath]
+            let result = await run(pngquant, args: args)
+            // 98 et 99 : image lue, mais résultat plus gros ou qualité hors plage.
+            if result.exitCode >= 0 { toolReads.append([0, 98, 99].contains(result.exitCode)) }
+            if result.exitCode == 0, stripMetadata ? restoreOrientation(from: path, to: quantOut) : restorePNGMetadata(from: path, to: quantOut) {
                 bestPath = keepBest(&bestSize, candidate: quantOut, current: bestPath, tempBase: tempPath)
             }
             cleanupIfNot(quantOut, keep: bestPath)
@@ -111,10 +127,11 @@ actor ImageOptimizer {
             await setProcessing(file, "oxipng", step: step, total: total)
             let oxiOut = tempPath + ".oxi.png"
             var args = ["-o", "\(level.oxipngLevel)", "--threads", "1"]
-            if overrides.effectiveStripMetadata(level: level) { args += ["--strip", "safe"] }
+            if stripMetadata { args += ["--strip", "safe"] }
             args.append(oxiOut)
             let result = await run(oxipng, args: args)
-            if result.exitCode == 0 {
+            if result.exitCode >= 0 { toolReads.append(result.exitCode == 0) }
+            if result.exitCode == 0, !stripMetadata || restoreOrientation(from: path, to: oxiOut) {
                 bestPath = keepBest(&bestSize, candidate: oxiOut, current: bestPath, tempBase: tempPath)
             }
             cleanupIfNot(oxiOut, keep: bestPath)
@@ -126,17 +143,23 @@ actor ImageOptimizer {
             await MainActor.run { file.status = .pending }
             return
         }
-        await finalize(file: file, originalPath: path, bestPath: bestPath, bestSize: bestSize, overrides: overrides)
+        await finalize(file: file, originalPath: path, bestPath: bestPath, bestSize: bestSize, toolReads: toolReads, overrides: overrides)
     }
 
     // MARK: - JPEG
 
     private func optimizeJPEG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         let tempPath = path + ".imagearm.tmp"
         let total = actualJPEGSteps(level: level, overrides: overrides)
         var step = 0
         defer { cleanupTemps(around: path) }
+
+        // Ni ImageIO ni jpegtran ne recopient ce qui suit l'image principale.
+        guard !Self.reencodingWouldDropContent(atPath: path) else {
+            await skipToKeepContent(file)
+            return
+        }
 
         guard copyFile(from: path, to: tempPath) else {
             await setFailed(file, String(localized: "Erreur de copie"))
@@ -145,6 +168,7 @@ actor ImageOptimizer {
 
         var bestPath = tempPath
         var bestSize = fileSize(tempPath)
+        let stripMetadata = overrides.effectiveStripMetadata(level: level)
         let jpegIsLossy = overrides.effectiveJPEGLossy(level: level)
         let jpegQ = overrides.effectiveJPEGQuality(level: level)
 
@@ -158,7 +182,7 @@ actor ImageOptimizer {
                     inputPath: tempPath,
                     outputPath: gpuOut,
                     quality: jpegQ,
-                    stripMetadata: overrides.effectiveStripMetadata(level: level)
+                    stripMetadata: stripMetadata
                 )
                 bestPath = keepBest(&bestSize, candidate: gpuOut, current: bestPath, tempBase: tempPath)
             } catch {
@@ -178,13 +202,13 @@ actor ImageOptimizer {
             await setProcessing(file, "mozjpeg", step: step, total: total)
             let mozOut = tempPath + ".moz.jpg"
             var args = [
-                "-copy", overrides.effectiveStripMetadata(level: level) ? "none" : "all",
+                "-copy", stripMetadata ? "none" : "all",
                 "-optimize",
             ]
             if level.jpegProgressive { args.append("-progressive") }
             args += ["-outfile", mozOut, bestPath]
             let result = await run(jpegtran, args: args)
-            if result.exitCode == 0 {
+            if result.exitCode == 0, stripMetadata ? restoreOrientation(from: path, to: mozOut) : removeImageIndex(at: mozOut) {
                 bestPath = keepBest(&bestSize, candidate: mozOut, current: bestPath, tempBase: tempPath)
             }
             cleanupIfNot(mozOut, keep: bestPath)
@@ -200,7 +224,7 @@ actor ImageOptimizer {
     // MARK: - HEIF
 
     private func optimizeHEIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         let tempPath = path + ".imagearm.tmp"
         let total = actualHEIFSteps(level: level)
         var step = 0
@@ -210,8 +234,7 @@ actor ImageOptimizer {
         // ou une image avec gain map HDR / profondeur serait aplatie, et la
         // sortie — forcément plus petite — remplacerait l'original.
         guard !Self.reencodingWouldDropContent(atPath: path) else {
-            optiLog("\(file.url.lastPathComponent) : plusieurs images ou données auxiliaires (HDR, profondeur), ignoré pour ne rien perdre", level: .info)
-            await MainActor.run { file.status = .alreadyOptimal }
+            await skipToKeepContent(file)
             return
         }
 
@@ -285,7 +308,7 @@ actor ImageOptimizer {
     // MARK: - GIF
 
     private func optimizeGIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         guard let gifsicle = toolManager.find("gifsicle") else {
             optiLog("\(file.url.lastPathComponent) : gifsicle non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -320,7 +343,7 @@ actor ImageOptimizer {
     // MARK: - TIFF
 
     private func optimizeTIFF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         guard let tiffutil = toolManager.find("tiffutil") else {
             optiLog("\(file.url.lastPathComponent) : tiffutil non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -351,7 +374,7 @@ actor ImageOptimizer {
     // MARK: - ICNS
 
     private func optimizeICNS(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         guard let iconutil = toolManager.find("iconutil") else {
             optiLog("\(file.url.lastPathComponent) : iconutil non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -434,7 +457,7 @@ actor ImageOptimizer {
     // MARK: - AVIF
 
     private func optimizeAVIF(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         let tempPath = path + ".imagearm.tmp"
         let total = actualAVIFSteps(level: level)
         var step = 0
@@ -444,8 +467,7 @@ actor ImageOptimizer {
         // ou une image avec gain map HDR / profondeur serait aplatie, et la
         // sortie — forcément plus petite — remplacerait l'original.
         guard !Self.reencodingWouldDropContent(atPath: path) else {
-            optiLog("\(file.url.lastPathComponent) : plusieurs images ou données auxiliaires (HDR, profondeur), ignoré pour ne rien perdre", level: .info)
-            await MainActor.run { file.status = .alreadyOptimal }
+            await skipToKeepContent(file)
             return
         }
 
@@ -518,7 +540,7 @@ actor ImageOptimizer {
     // MARK: - SVG
 
     private func optimizeSVG(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         guard let svgo = toolManager.find("svgo") else {
             optiLog("\(file.url.lastPathComponent) : svgo non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -564,7 +586,7 @@ actor ImageOptimizer {
     // MARK: - WebP
 
     private func optimizeWebP(file: ImageFile, level: OptimizationLevel, overrides: QualityOverrides) async {
-        let path = targetPath(of: file)
+        let path = file.realPath
         guard let cwebp = toolManager.find("cwebp") else {
             optiLog("\(file.url.lastPathComponent) : cwebp non disponible, ignoré", level: .info)
             await MainActor.run { file.status = .alreadyOptimal }
@@ -581,11 +603,16 @@ actor ImageOptimizer {
         } else {
             args = ["-q", "\(level.webpQuality)", "-m", "\(level.webpCompressionLevel)", path, "-o", tempOut]
         }
-        if !overrides.effectiveStripMetadata(level: level) { args += ["-metadata", "all"] }
+        let stripMetadata = overrides.effectiveStripMetadata(level: level)
+        if !stripMetadata { args += ["-metadata", "all"] }
 
         let result = await run(cwebp, args: args)
         guard result.exitCode == 0 else {
             await setFailed(file, result.stderr.prefix(200).description)
+            return
+        }
+        guard !stripMetadata || restoreOrientation(from: path, to: tempOut) else {
+            await setFailed(file, String(localized: "Erreur remplacement"))
             return
         }
 
@@ -601,7 +628,15 @@ actor ImageOptimizer {
 
     // MARK: - Helpers
 
-    private func finalize(file: ImageFile, originalPath: String, bestPath: String, bestSize: Int64, overrides: QualityOverrides) async {
+    /// `toolReads` : pour chaque outil lancé, s'il a su lire l'image. Vide quand
+    /// ImageIO encode lui-même : il accepte des images abîmées et échoue sur des
+    /// images valides (trop grandes, encodeur AVIF de macOS 14).
+    private func finalize(file: ImageFile, originalPath: String, bestPath: String, bestSize: Int64, toolReads: [Bool] = [], overrides: QualityOverrides) async {
+        let isReadable = toolReads.isEmpty ? Self.isIntact(atPath: originalPath) : toolReads.contains(true)
+        guard isReadable else {
+            await setFailed(file, String(localized: "Format non supporté"))
+            return
+        }
         let originalSize = fileSize(originalPath)
 
         if bestSize < originalSize && bestSize > 0 && bestPath != originalPath {
@@ -620,25 +655,33 @@ actor ImageOptimizer {
         let originalAttrs = preserveTimestamps
             ? (try? FileManager.default.attributesOfItem(atPath: originalPath))
             : nil
-        let backupPath = originalPath + ".imagearm.backup"
+        let backupPath = freeBackupPath(for: originalPath)
+        // Avant la mise en place, pour que le nom d'origine ne porte jamais des
+        // droits plus larges ; les dates d'abord, une ACL peut les interdire.
+        FileAccess.makeWritable(optimizedPath)
+        if let attrs = originalAttrs {
+            var tsAttrs: [FileAttributeKey: Any] = [:]
+            if let cd = attrs[.creationDate] { tsAttrs[.creationDate] = cd }
+            if let md = attrs[.modificationDate] { tsAttrs[.modificationDate] = md }
+            if !tsAttrs.isEmpty {
+                do {
+                    try FileManager.default.setAttributes(tsAttrs, ofItemAtPath: optimizedPath)
+                } catch {
+                    optiLog(String(localized: "\(name) : impossible de restaurer les dates (\(error.localizedDescription))"), level: .warning)
+                }
+            }
+        }
+        do {
+            try FileAccess.copyAccess(from: originalPath, to: optimizedPath)
+        } catch {
+            optiLog(String(localized: "\(name) : impossible de restaurer les droits ou les étiquettes (\(error.localizedDescription))"), level: .warning)
+        }
         do {
             try FileManager.default.moveItem(atPath: originalPath, toPath: backupPath)
             try FileManager.default.moveItem(atPath: optimizedPath, toPath: originalPath)
-            try? FileManager.default.trashItem(at: URL(fileURLWithPath: backupPath), resultingItemURL: nil)
+            try? trash(URL(fileURLWithPath: backupPath))
             if FileManager.default.fileExists(atPath: backupPath) {
                 try? FileManager.default.removeItem(atPath: backupPath)
-            }
-            if let attrs = originalAttrs {
-                var tsAttrs: [FileAttributeKey: Any] = [:]
-                if let cd = attrs[.creationDate] { tsAttrs[.creationDate] = cd }
-                if let md = attrs[.modificationDate] { tsAttrs[.modificationDate] = md }
-                if !tsAttrs.isEmpty {
-                    do {
-                        try FileManager.default.setAttributes(tsAttrs, ofItemAtPath: originalPath)
-                    } catch {
-                        optiLog(String(localized: "\(name) : impossible de restaurer les dates (\(error.localizedDescription))"), level: .warning)
-                    }
-                }
             }
             let saved = originalSize - optimizedSize
             let pct = originalSize > 0 ? Double(saved) / Double(originalSize) * 100 : 0
@@ -659,6 +702,19 @@ actor ImageOptimizer {
             optiLog("\(name) : \(String(localized: "ERREUR")) - \(error.localizedDescription)", level: .error)
             await MainActor.run { file.status = .failed(String(localized: "Erreur remplacement")) }
         }
+    }
+
+    /// Une sauvegarde laissée par un arrêt brutal peut être la seule copie de
+    /// l'original : on n'y touche pas. Le nom doit finir par `.imagearm.backup`,
+    /// que `cleanupTemps` épargne.
+    private func freeBackupPath(for path: String) -> String {
+        var candidate = path + ".imagearm.backup"
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate) {
+            candidate = "\(path).imagearm.\(index).imagearm.backup"
+            index += 1
+        }
+        return candidate
     }
 
     private func keepBest(_ bestSize: inout Int64, candidate: String, current: String, tempBase: String) -> String {
@@ -688,26 +744,15 @@ actor ImageOptimizer {
         let dir = URL(fileURLWithPath: path).deletingLastPathComponent().path
         if let items = try? FileManager.default.contentsOfDirectory(atPath: dir) {
             for item in items where item.hasPrefix(baseName + ".imagearm.") && !item.hasSuffix(".imagearm.backup") {
+                FileAccess.makeRemovable(dir + "/" + item)
                 try? FileManager.default.removeItem(atPath: dir + "/" + item)
             }
         }
     }
 
-    /// Chemin du fichier réellement traité. Si l'entrée est un lien symbolique,
-    /// on travaille sur sa cible : `copyItem` recopierait le lien lui-même, et
-    /// les outils écriraient alors à travers la « copie de travail » directement
-    /// dans l'original — sans backup ni corbeille. En résolvant le lien, la
-    /// cible passe par le pipeline normal (temporaires, backup, corbeille) et
-    /// le lien reste intact.
-    private func targetPath(of file: ImageFile) -> String {
-        let path = file.url.path
-        let type = try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType
-        guard type == .typeSymbolicLink else { return path }
-        return file.url.resolvingSymlinksInPath().path
-    }
-
     /// Vrai si ré-encoder ce fichier via ImageIO ferait perdre du contenu :
-    /// conteneur à plusieurs images (animation, rafale) ou données auxiliaires
+    /// conteneur à plusieurs images (animation, rafale ; l'aperçu joint par un
+    /// appareil photo à un JPEG ne compte pas) ou données auxiliaires
     /// attachées à l'image principale (gain map HDR, profondeur, masques).
     /// Les encodeurs de `GPUProcessor` n'écrivent que l'image d'index 0.
     static func reencodingWouldDropContent(atPath path: String) -> Bool {
@@ -715,6 +760,8 @@ actor ImageOptimizer {
             return false  // illisible : le pipeline échouera proprement plus loin
         }
         if CGImageSourceGetCount(source) > 1 { return true }
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+           JPEGSegments.announcesExtraContent(in: data) { return true }
 
         var auxiliaryTypes: [CFString] = [
             kCGImageAuxiliaryDataTypeHDRGainMap,
@@ -735,9 +782,59 @@ actor ImageOptimizer {
         }
     }
 
+    private static func hasSeveralImages(atPath path: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 1
+    }
+
+    /// ImageIO rend une image même quand des données manquent : son statut ne
+    /// le signale qu'après le décodage.
+    private static func isIntact(atPath path: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+        // Bombe de décompression : même limite que les encodeurs.
+        guard max(image.width, image.height) <= GPUProcessor.maxTextureDimension else { return true }
+        return image.dataProvider?.data != nil && CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+    }
+
+    private func restorePNGMetadata(from originalPath: String, to path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        guard let original = try? Data(contentsOf: URL(fileURLWithPath: originalPath)),
+              let data = try? Data(contentsOf: url),
+              let restored = PNGChunks.copyingMetadata(from: original, to: data) else { return false }
+        return (try? restored.write(to: url)) != nil
+    }
+
+    /// Les outils retirent l'orientation avec les métadonnées, sans tourner les pixels.
+    private func restoreOrientation(from originalPath: String, to path: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: originalPath) as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let orientation = properties[kCGImagePropertyOrientation] as? UInt16, orientation != 1 else { return true }
+        let url = URL(fileURLWithPath: path)
+        guard let data = try? Data(contentsOf: url),
+              let oriented = JPEGSegments.insertingOrientation(orientation, into: data)
+                ?? PNGChunks.insertingOrientation(orientation, into: data)
+                ?? WebPChunks.insertingOrientation(orientation, into: data) else { return false }
+        return (try? oriented.write(to: url)) != nil
+    }
+
+    private func removeImageIndex(at path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        guard let data = try? Data(contentsOf: url) else { return false }
+        let cleaned = JPEGSegments.removingImageIndex(from: data)
+        return cleaned.count == data.count || (try? cleaned.write(to: url)) != nil
+    }
+
+    private func skipToKeepContent(_ file: ImageFile) async {
+        optiLog("\(file.url.lastPathComponent) : plusieurs images ou données auxiliaires (HDR, profondeur), ignoré pour ne rien perdre", level: .info)
+        await MainActor.run { file.status = .alreadyOptimal }
+    }
+
     private func copyFile(from src: String, to dst: String) -> Bool {
         try? FileManager.default.removeItem(atPath: dst)
-        return (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil
+        guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else { return false }
+        FileAccess.makeWritable(dst)
+        return true
     }
 
     private func fileSize(_ path: String) -> Int64 {
@@ -781,6 +878,9 @@ actor ImageOptimizer {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
+        // Pas le dossier de lancement de l'app : svgo exécute la configuration
+        // qu'il y trouve (bunfig.toml, svgo.config.js).
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = Self.extendedPATH
         process.environment = env

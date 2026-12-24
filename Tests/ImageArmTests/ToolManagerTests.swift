@@ -69,4 +69,30 @@ final class ToolManagerTests: XCTestCase {
         XCTAssertNil(toolManager.find("advpng"))
         XCTAssertNil(toolManager.find("jpegoptim"))
     }
+
+    // MARK: - Dossier courant
+
+    func testInstalledAppIgnoresToolsOfCurrentDirectory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bin = folder.appendingPathComponent("tools/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: bin.appendingPathComponent("tiffutil").path)
+        let previous = FileManager.default.currentDirectoryPath
+        defer {
+            FileManager.default.changeCurrentDirectoryPath(previous)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(folder.path))
+
+        XCTAssertEqual(ToolManager().find("tiffutil"), "/usr/bin/tiffutil")
+        let paths = ToolManager.searchPaths(isBundle: true)
+        XCTAssertFalse(paths.contains { $0.hasPrefix(FileManager.default.currentDirectoryPath) })
+        XCTAssertTrue(paths.contains("/opt/homebrew/bin"))
+        XCTAssertTrue(paths.contains("/usr/local/bin"))
+    }
+
+    func testDevelopmentStillSearchesCurrentDirectoryFirst() {
+        XCTAssertEqual(ToolManager.searchPaths(isBundle: false).first,
+                       FileManager.default.currentDirectoryPath + "/tools/bin")
+    }
 }

@@ -48,6 +48,9 @@ final class LogStore: ObservableObject {
 
     static let shared = LogStore()
 
+    /// Repère suivi par la console : le nombre de lignes ne change plus une fois le plafond atteint.
+    var lastEntryID: LogEntry.ID? { entries.last?.id }
+
     func log(_ message: String, level: LogEntry.LogLevel = .info) {
         let entry = LogEntry(timestamp: Date(), level: level, message: message)
         entries.append(entry)

@@ -250,11 +250,8 @@ struct LevelDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private var pngDetails: [String] {
+    var pngDetails: [String] {
         var items: [String] = []
-        if level.pngLossy && level.useGPU {
-            items.append("🔲 Metal GPU quantize")
-        }
         if level.pngLossy {
             let (minQ, maxQ) = level.pngQuantQualityRange
             items.append("pngquant \(minQ)-\(maxQ)%")

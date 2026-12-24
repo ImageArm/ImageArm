@@ -2,12 +2,12 @@
 title: Architecture ImageArm
 category: architecture
 tags: [architecture, pipeline, swiftui, metal, concurrence]
-updated: 2026-12-21
+updated: 2026-12-24
 ---
 
 # Architecture ImageArm
 
-App macOS SwiftUI (macOS 14+) qui optimise des images en batch via un pipeline d'outils CLI embarqués et d'encodage matériel (ImageIO / Metal). État décrit : v1.7.0 (build 18). Formats : PNG, JPEG, HEIF/HEIC, GIF, TIFF, AVIF, SVG, WebP, ICNS.
+App macOS SwiftUI (macOS 14+) qui optimise des images en batch via un pipeline d'outils CLI embarqués et d'encodage matériel (ImageIO / Metal). État décrit : v1.7.0 (build 18), plus les corrections non encore publiées. Formats : PNG, JPEG, HEIF/HEIC, GIF, TIFF, AVIF, SVG, WebP, ICNS.
 
 ## Couches principales
 
@@ -17,7 +17,7 @@ App macOS SwiftUI (macOS 14+) qui optimise des images en batch via un pipeline d
 | Services | `ImageOptimizer`, `ToolManager`, `GPUProcessor` | Pipeline d'optimisation, outils CLI, GPU Metal |
 | Views | `ContentView`, `FileListView`, `DropZoneView` | UI drag-and-drop, liste fichiers, barre de statut |
 | Commands | `OptimizationCommands` | Miroir des actions de la barre d'outils dans la barre des menus |
-| Utils | `DesignTokens`, `FileSizeFormatter`, `ToolbarItemID` | Tokens de design, formatage, identifiants de barre d'outils |
+| Utils | `DesignTokens`, `FileSizeFormatter`, `ToolbarItemID`, `FileAccess`, `JPEGSegments`, `PNGChunks`, `WebPChunks`, `ExifOrientation` | Tokens de design, formatage, identifiants de barre d'outils, droits des fichiers, lecture et retouche des conteneurs d'image |
 
 ## Barre d'outils personnalisable
 
@@ -72,16 +72,16 @@ Chaque format passe par plusieurs outils en séquence — le plus petit résulta
 - **WebP** : cwebp
 - **ICNS** : iconutil -c iconset → oxipng sur chaque PNG → iconutil -c icns (natif macOS, depuis v1.5.1)
 
-Garde-fous du pipeline (v1.6.3) : un lien symbolique est traité via sa cible résolue (le lien reste intact) ; un HEIC/AVIF à plusieurs images ou avec données auxiliaires (gain map HDR, profondeur) est laissé intact ; lancement et annulation d'un `Process` sont sérialisés par un verrou (`LaunchState`). Depuis la v1.7.0, un fichier interrompu par Stop repasse en attente au lieu d'« échec ».
+Garde-fous du pipeline (v1.6.3) : un lien symbolique est traité via sa cible résolue (le lien reste intact) ; un JPEG/HEIC/AVIF à plusieurs images ou avec données auxiliaires (gain map HDR, profondeur, vidéo) est laissé intact, sauf un JPEG qui n'a que des aperçus ; lancement et annulation d'un `Process` sont sérialisés par un verrou (`LaunchState`). Depuis la v1.7.0, un fichier interrompu par Stop repasse en attente au lieu d'« échec ». L'orientation survit à la suppression des métadonnées ; droits, partages et étiquettes du Finder sont recopiés sur le résultat. Règles complètes : `docs/architecture.md`.
 
 ## Lots d'optimisation (ImageStore, v1.7.0)
 
 - **Dédoublonnage** à l'ajout sur le chemin réel (`resolvingSymlinksInPath()`), y compris à l'intérieur du lot en cours d'ajout (dossier + fichier qu'il contient, lien + cible).
 - **Paquets** : parcours de dossier avec `.skipsPackageDescendants` ; un paquet déposé lui-même (`.app`, photothèque, `.xcodeproj`) est ignoré — réécrire ses `.png`/`.icns` invaliderait la signature d'une application.
-- **Registre `claims`** (`ImageFile.ID → UUID du lot`) : un fichier en file ou en traitement n'est jamais repris par un autre lot (dépôt en cours de traitement, « Ré-optimiser »).
+- **Registre `claims`** (chemin réel → lot) : un fichier en file ou en traitement n'est jamais repris par un autre lot (dépôt en cours de traitement, « Ré-optimiser »).
 - **`drainingTasks`** : `stopAll()` garde les tâches annulées jusqu'à leur fin ; tout nouveau lot les attend avant de démarrer.
-- Lot principal (`optimizationTask`) + lots auxiliaires (`auxiliaryTasks`) ; `isProcessing` ne retombe qu'une fois tous terminés.
-- Fin du lot principal : log « Traitement terminé » + son `Glass.aiff` si `@AppStorage("playCompletionSound")` (défaut `true`, Réglages ▸ Son).
+- Tous les lots en cours sont dans `activeBatches` ; `isProcessing` ne retombe qu'une fois tous terminés.
+- Fin du dernier lot, une seule fois : log « Traitement terminé » + son `Glass.aiff` si `@AppStorage("playCompletionSound")` (défaut `true`, Réglages ▸ Son).
 
 ## Gestion des fichiers externes (AppDelegate)
 
@@ -91,7 +91,7 @@ Depuis la v1.3.2, `application(_:open:)` applique en plus un **debounce de 250 m
 
 ## Outils CLI embarqués
 
-8 binaires compilés depuis les sources (submodules `tools/submodules/`) ; 7 sont copiés dans `Contents/MacOS/` par un post-compile script de `project.yml`. `ToolManager` les cherche d'abord dans `Contents/MacOS/` (mode bundle), puis en repli dans `./tools/bin`, Homebrew, `/usr/bin` (`tiffutil`, `iconutil`) et les kegs mozjpeg :
+8 binaires compilés depuis les sources (submodules `tools/submodules/`) ; 7 sont copiés dans `Contents/MacOS/` par un post-compile script de `project.yml`. `ToolManager` les cherche d'abord dans `Contents/MacOS/` (mode bundle), puis en repli dans `./tools/bin` (développement seulement), Homebrew, `/usr/bin` (`tiffutil`, `iconutil`) et les kegs mozjpeg :
 
 | Outil | Build | Note |
 |---|---|---|
@@ -113,4 +113,4 @@ Depuis la v1.3.2, `application(_:open:)` applique en plus un **debounce de 250 m
 
 ## Tests
 
-133 tests XCTest dans `Tests/ImageArmTests/` (13 fichiers). Les 2 `GPUBenchmarkTests` sont skippés tant que le corpus d'images de `Tests/fixtures/benchmark/` est absent (gitignoré).
+173 tests XCTest dans `Tests/ImageArmTests/` (13 fichiers). Les 2 `GPUBenchmarkTests` sont skippés tant que le corpus d'images de `Tests/fixtures/benchmark/` est absent (gitignoré).

@@ -2,7 +2,7 @@
 title: Bugs connus et résolus
 category: debugging
 tags: [bug, fix, diagnostic, concurrence, pipeline]
-updated: 2026-12-21
+updated: 2026-12-24
 ---
 
 # Bugs connus et résolus
@@ -11,9 +11,47 @@ updated: 2026-12-21
 
 ## Écarts connus (non corrigés)
 
-- **Libellé PNG obsolète dans les Réglages** : `LevelDetailView.pngDetails` (`Views/SettingsView.swift`) affiche encore « 🔲 Metal GPU quantize » en Maximum/Ultra, alors que le quantizer GPU n'est plus appelé depuis la v1.3.0 (pipeline réel : pngquant → oxipng).
-- **`pngquant --strip` codé en dur** : les métadonnées PNG sont supprimées à l'étape pngquant même quand « Préserver les métadonnées » est activé (limitation connue depuis la v1.4.0).
+- **Profil couleur des PNG** : en Maximum/Ultra, pngquant convertit un PNG en sRGB même quand « Préserver les métadonnées » est activé. Choix assumé.
+- **Gain avec « 0 fichiers optimisés »** : après une ré-optimisation en échec, le gain déjà obtenu reste affiché alors que le fichier n'est plus compté. Choix assumé.
 - **pngcrush encore compilé** : voir [[bugs-connus#gifsicle-jamais-compile]] (décalage inverse).
+
+## image-couchee-sans-metadonnees
+
+**Symptôme** : métadonnées supprimées, une photo prise à la verticale s'affichait couchée. **Corrigé après la v1.7.0** pour JPEG, HEIC, AVIF, PNG et WebP.
+
+**Cause** : les outils retirent l'orientation avec le reste, sans tourner les pixels ; et ImageIO écrit une rotation nulle dans tout AVIF.
+
+**Correctif** : `ImageOptimizer.restoreOrientation(from:to:)` remet un Exif réduit à l'orientation. À savoir : ImageIO ne lit l'`eXIf` d'un PNG que placé avant l'image ; un WebP simple (`VP8 `/`VP8L`) doit d'abord recevoir un en-tête `VP8X`.
+
+## jpeg-contenu-perdu
+
+**Symptôme** : un JPEG HDR, avec profondeur, à plusieurs images ou suivi d'une vidéo (photo animée Android) était réduit à son image principale. **Corrigé après la v1.7.0**.
+
+**Correctif** : `JPEGSegments.announcesExtraContent(in:)` complète ImageIO, qui ne voit pas tous ces contenus. Un JPEG dont les seules images supplémentaires sont des aperçus d'appareil photo est bien allégé, et les perd. **Dans le doute, la photo reste intacte.**
+
+## png-anime-et-metadonnees
+
+**Symptôme** : en Maximum/Ultra, un PNG animé perdait ses images sauf la première, et un PNG perdait auteur, textes et résolution même avec « Préserver les métadonnées ». **Corrigé après la v1.7.0**.
+
+**Correctif** : pngquant sauté pour un PNG animé, `--strip` conditionnel, textes et Exif remis par `PNGChunks`.
+
+## droits-et-restes
+
+**Symptôme** : le fichier optimisé perdait droits, partages et étiquettes du Finder ; un reste d'arrêt brutal empêchait de retraiter une image ; un fichier verrouillé laissait des temporaires. **Corrigé après la v1.7.0**.
+
+**Correctif** : `Utils/FileAccess.swift`, appelé par `safeReplace` avant la mise en place ; nettoyage au début du traitement ; `freeBackupPath(for:)` ne touche jamais une ancienne sauvegarde.
+
+## outil-du-dossier-courant
+
+**Symptôme** : lancée depuis un dossier téléchargé, l'app installée pouvait exécuter un outil de `./tools/bin`, et svgo une configuration de ce dossier. **Corrigé après la v1.7.0**.
+
+**Correctif** : `ToolManager.searchPaths(isBundle:)` et outils lancés depuis `/`.
+
+## svgo-tue-en-debug
+
+**Symptôme** : après une recompilation de débogage, les tests SVG échouent, svgo étant tué par macOS (SIGKILL).
+
+**Cause** : la compilation réécrit sur place le binaire signé déjà exécuté. **Contournement** : supprimer `ImageArm.app/Contents/MacOS/svgo` du dossier de compilation avant de relancer les tests ; il est recopié.
 
 ## fichier-traite-deux-fois
 
@@ -21,7 +59,7 @@ updated: 2026-12-21
 
 **Cause** : un fichier `.pending` peut déjà attendre dans la file d'un lot ; le seul test du statut ne le voyait pas. Et le dédoublonnage de `addFiles` ne portait que sur la liste existante, pas sur le lot en cours d'ajout, ni sur le chemin réel.
 
-**Correctif** (`Models/ImageStore.swift`) : registre `claims: [ImageFile.ID: UUID]` (fichier → lot propriétaire), alimenté par `claim(_:for:)` et libéré par `release(_:from:)` uniquement si le lot est encore propriétaire ; `reoptimize(_:)` refuse un fichier détenu. Clé de dédoublonnage = `url.resolvingSymlinksInPath().path`, partagée par la liste et le lot en cours.
+**Correctif** (`Models/ImageStore.swift`) : registre `claims` (chemin réel → lot propriétaire, pour couvrir aussi un fichier retiré puis remis), alimenté par `claim(_:for:)` et libéré par `release(_:from:)` uniquement si le lot est encore propriétaire ; `reoptimize(_:)` refuse un fichier détenu. Clé de dédoublonnage = `url.resolvingSymlinksInPath().path`, partagée par la liste et le lot en cours.
 
 ## stop-puis-optimiser
 
@@ -51,7 +89,7 @@ updated: 2026-12-21
 
 **Cause** : `copyItem` recopiait le lien lui-même ; les outils écrivaient à travers la « copie de travail » dans l'original.
 
-**Correctif** : `targetPath(of:)` résout le lien ; la cible passe par le pipeline normal et le lien reste intact.
+**Correctif** : `ImageFile.realPath` résout le lien ; la cible passe par le pipeline normal et le lien reste intact.
 
 ## heic-avif-multi-images
 

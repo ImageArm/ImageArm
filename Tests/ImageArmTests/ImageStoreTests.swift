@@ -263,7 +263,7 @@ final class ImageStoreTests: XCTestCase {
     /// (compteurs de don) : on les restaure après chaque test de lot.
     /// Le son de fin est coupé le temps du test, puis le réglage restauré.
     private func withPreservedDonationCounters(_ body: () async throws -> Void) async rethrows {
-        let keys = ["donationBatchCount", "donationNextPromptAt", "playCompletionSound"]
+        let keys = ["donationBatchCount", "donationNextPromptAt", "donationDone", "playCompletionSound", "maxConcurrent"]
         let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
         store.playCompletionSound = false
         defer {
@@ -384,6 +384,268 @@ final class ImageStoreTests: XCTestCase {
             try await waitUntilIdle()
 
             try assertCleanOutcome(urls)
+        }
+    }
+
+    // MARK: - Retrait de la liste pendant un lot
+
+    func testFileRemovedBeforeItsTurnIsNotProcessed() async throws {
+        try await withPreservedDonationCounters {
+            let urls = try makePNGs(count: 12, prefix: "retrait-\(UUID().uuidString.prefix(8))")
+            let last = urls[11]
+            let before = try Data(contentsOf: last)
+            store.maxConcurrent = 1
+            store.addFiles(urls: urls)
+            store.optimizeAll()
+            store.removeFiles([store.files[11].id])
+            try await waitUntilIdle()
+
+            XCTAssertEqual(try Data(contentsOf: last), before)
+            XCTAssertEqual(pipelineStarts(of: last), 0)
+
+            store.addFiles(urls: [last])
+            store.optimizeAll()
+            try await waitUntilIdle()
+            XCTAssertEqual(pipelineStarts(of: last), 1)
+            try assertCleanOutcome(urls)
+        }
+    }
+
+    func testFileRemovedThenAddedBackDuringTheBatchIsProcessedOnce() async throws {
+        try await withPreservedDonationCounters {
+            let urls = try makePNGs(count: 12, prefix: "remis-\(UUID().uuidString.prefix(8))")
+            store.maxConcurrent = 1
+            store.addFiles(urls: urls)
+            store.optimizeAll()
+            store.removeFiles([store.files[11].id])
+            store.addFiles(urls: [urls[11]])
+            store.optimizeAll()
+            try await waitUntilIdle()
+
+            XCTAssertEqual(pipelineStarts(of: urls[11]), 1)
+            try assertCleanOutcome(urls)
+        }
+    }
+
+    func testFileAddedBackWaitsForItsFirstProcessing() async throws {
+        try await withPreservedDonationCounters {
+            let url = try makePNGs(count: 1, prefix: "double-\(UUID().uuidString.prefix(8))")[0]
+            store.addFiles(urls: [url])
+            let first = store.files[0]
+            store.optimizeAll()
+            try await waitUntilStarted(first)
+            store.removeFiles([first.id])
+            store.addFiles(urls: [url])
+            let second = store.files[0]
+            store.optimizeAll()
+            try await waitUntilIdle()
+
+            let messages = LogStore.shared.entries.map(\.message).filter { $0.contains(url.lastPathComponent) }
+            let starts = messages.indices.filter { messages[$0].hasPrefix("[1/") }
+            let firstEnd = try XCTUnwrap(messages.firstIndex { $0.hasPrefix("\(url.lastPathComponent) : ") })
+            XCTAssertEqual(starts.count, 2)
+            XCTAssertLessThan(firstEnd, starts[1], "Le second traitement a commencé avant la fin du premier")
+            guard case .done = first.status else { return XCTFail("Premier traitement : \(first.status)") }
+            XCTAssertEqual(second.originalSize, first.optimizedSize)
+            try assertCleanOutcome([url])
+        }
+    }
+
+    func testFileRemovedDuringProcessingIsFinished() async throws {
+        try await withPreservedDonationCounters {
+            let url = try makePNGs(count: 1, prefix: "encours-\(UUID().uuidString.prefix(8))")[0]
+            store.addFiles(urls: [url])
+            let file = store.files[0]
+            store.optimizeAll()
+            try await waitUntilStarted(file)
+            store.removeFiles([file.id])
+            try await waitUntilIdle()
+
+            guard case .done = file.status else { return XCTFail("Statut : \(file.status)") }
+            try assertCleanOutcome([url])
+        }
+    }
+
+    // MARK: - Fichiers optimisés annoncés
+
+    func testFailedFileIsNotCountedAsOptimized() async throws {
+        try await withPreservedDonationCounters {
+            var urls = try makePNGs(count: 2, prefix: "compte-\(UUID().uuidString.prefix(8))")
+            urls.append(try makeBrokenGIF())
+            store.donationDone = false
+            store.donationNextPromptAt = 0
+            store.addFiles(urls: urls)
+            store.optimizeAll()
+            try await waitUntilIdle()
+
+            XCTAssertEqual(store.optimizedCount, 2)
+            XCTAssertTrue(store.resultSummary.hasPrefix("ImageArm : 2 fichiers optimisés"), store.resultSummary)
+            XCTAssertTrue(store.headlessSummary.hasPrefix("2/3 fichiers optimisés"), store.headlessSummary)
+            XCTAssertTrue(store.showDonationPrompt)
+            XCTAssertEqual(store.donationTriggerCompletedCount, 2)
+            XCTAssertEqual(store.completedCount, 3)
+        }
+    }
+
+    func testOnlyFailuresCanBeClearedAndAskNoDonation() async throws {
+        try await withPreservedDonationCounters {
+            store.donationDone = false
+            store.donationNextPromptAt = 0
+            store.addFiles(urls: [try makeBrokenGIF()])
+            store.optimizeAll()
+            try await waitUntilIdle()
+
+            XCTAssertEqual(store.optimizedCount, 0)
+            XCTAssertFalse(store.showDonationPrompt)
+            XCTAssertTrue(store.canClearCompleted)
+        }
+    }
+
+    func testAlreadyOptimalFileIsCountedAsOptimized() throws {
+        store.addFiles(urls: try makePNGs(count: 2, prefix: "optimale"))
+        store.files[0].status = .done(savedBytes: 100)
+        store.files[1].status = .alreadyOptimal
+        XCTAssertEqual(store.optimizedCount, 2)
+    }
+
+    // MARK: - Gain affiché
+
+    func testReoptimizingWithoutGainKeepsTheGain() async throws {
+        try await withPreservedDonationCounters {
+            store.addFiles(urls: try makePNGs(count: 1, prefix: "gain-\(UUID().uuidString.prefix(8))"))
+            let file = store.files[0]
+            store.optimizeAll()
+            try await waitUntilIdle()
+            let gain = try XCTUnwrap(file.savedBytes)
+            XCTAssertGreaterThan(gain, 0)
+
+            store.reoptimize(file)
+            XCTAssertEqual(file.savedBytes, gain)
+            try await waitUntilIdle()
+            XCTAssertEqual(file.status, .alreadyOptimal)
+            XCTAssertEqual(file.savedBytes, gain)
+            XCTAssertEqual(store.totalSavings, gain)
+        }
+    }
+
+    func testGainSurvivesFailureAndStopButNotAChangedImage() async throws {
+        try await withPreservedDonationCounters {
+            let url = tempDir.appendingPathComponent("photo.png")
+            try Data(count: 1_000).write(to: url)
+            store.addFiles(urls: [url])
+            let file = store.files[0]
+            try Data(count: 600).write(to: url)
+            file.optimizedSize = 600
+            file.status = .done(savedBytes: 400)
+
+            store.reoptimize(file)
+            store.stopAll()
+            XCTAssertEqual(file.status, .pending)
+            XCTAssertEqual(file.savedBytes, 400)
+
+            store.reoptimize(file)
+            try await waitUntilIdle()
+            guard case .failed = file.status else { return XCTFail("Statut : \(file.status)") }
+            XCTAssertEqual(file.savedBytes, 400)
+            XCTAssertEqual(store.totalSavings, 400)
+
+            file.refreshSize()
+            file.optimizedSize = 550
+            XCTAssertEqual(file.savedBytes, 450)
+
+            try Data(count: 1_200).write(to: url)
+            store.reoptimize(file)
+            try await waitUntilIdle()
+            XCTAssertEqual(file.originalSize, 1_200)
+            XCTAssertEqual(store.totalSavings, 0)
+        }
+    }
+
+    func testSymlinkShowsTheSizeOfItsTarget() throws {
+        let target = tempDir.appendingPathComponent("cible.png")
+        try Data(count: 6_372).write(to: target)
+        let link = tempDir.appendingPathComponent("lien.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        store.addFiles(urls: [link])
+        XCTAssertEqual(store.files[0].originalSize, 6_372)
+    }
+
+    // MARK: - Fin de traitement
+
+    func testCompletionIsAnnouncedOnceWhenEverythingIsDone() async throws {
+        try await withPreservedDonationCounters {
+            let urls = try makePNGs(count: 13, prefix: "fin-\(UUID().uuidString.prefix(8))")
+            store.addFiles(urls: [urls[12]])
+            store.optimizeAll()
+            try await waitUntilIdle()
+            LogStore.shared.clear()
+
+            var unfinished: [Int] = []
+            let observer = LogStore.shared.$entries.sink { [store] entries in
+                guard entries.last?.message == String(localized: "Traitement terminé") else { return }
+                unfinished.append(store!.files.filter { !$0.status.isComplete }.count)
+            }
+            defer { observer.cancel() }
+
+            store.addFiles(urls: Array(urls[0..<6]))
+            store.optimizeAll()
+            store.addFiles(urls: Array(urls[6..<12]))
+            store.optimizeAll()
+            store.reoptimize(store.files[0])
+            try await waitUntilIdle()
+            XCTAssertEqual(unfinished, [0])
+        }
+    }
+
+    func testStopAnnouncesNothing() async throws {
+        try await withPreservedDonationCounters {
+            let urls = try makePNGs(count: 6, prefix: "stopfin-\(UUID().uuidString.prefix(8))")
+            store.addFiles(urls: urls)
+            LogStore.shared.clear()
+            store.optimizeAll()
+            try await waitUntilStarted(store.files[0])
+            store.stopAll()
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            XCTAssertEqual(completionMessages, 0)
+        }
+    }
+
+    func testReoptimizeAloneStaysSilent() async throws {
+        try await withPreservedDonationCounters {
+            store.addFiles(urls: try makePNGs(count: 1, prefix: "silence-\(UUID().uuidString.prefix(8))"))
+            LogStore.shared.clear()
+            store.reoptimize(store.files[0])
+            try await waitUntilIdle()
+            XCTAssertTrue(store.files[0].status.isComplete)
+            XCTAssertEqual(completionMessages, 0)
+        }
+    }
+
+    func testConsoleKeepsFollowingAfter500Lines() {
+        let log = LogStore()
+        for line in 1...500 { log.log("ligne \(line)") }
+        let before = log.lastEntryID
+        log.log("ligne 501")
+        XCTAssertNotEqual(log.lastEntryID, before)
+        XCTAssertEqual(log.lastEntryID, log.entries.last?.id)
+        XCTAssertEqual(log.entries.count, 500)
+    }
+
+    private var completionMessages: Int {
+        LogStore.shared.entries.filter { $0.message == String(localized: "Traitement terminé") }.count
+    }
+
+    private func makeBrokenGIF() throws -> URL {
+        let url = tempDir.appendingPathComponent("abime.gif")
+        try Data("pas un GIF".utf8).write(to: url)
+        return url
+    }
+
+    private func waitUntilStarted(_ file: ImageFile) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while file.status.currentTool == nil {
+            guard Date() < deadline, !file.status.isComplete else { return XCTFail("Traitement jamais vu en cours : \(file.status)") }
+            await Task.yield()
         }
     }
 }

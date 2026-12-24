@@ -45,6 +45,8 @@ docs/
 # Claude Code local config (les skills du projet, eux, sont versionnés)
 .claude/*
 !.claude/skills/
+.claude/skills/*
+!.claude/skills/release/
 
 # GrepAI index
 .grepai/
